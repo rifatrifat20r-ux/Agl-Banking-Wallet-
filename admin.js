@@ -14,6 +14,9 @@ let adminTransactions = [];
 let adminBanned = [];
 let adminDepositMap = {};
 let adminOffersList = [];
+let adminBannersList = [];
+let adminSupportList = [];
+let uploadedBannerDataUrl = "";
 let txFilterTimer = null;
 let userFilterTimer = null;
 
@@ -114,12 +117,14 @@ function debouncedRenderUsers() {
 
 async function fullAdminSync() {
     try {
-        const [uRes, tRes, bRes, dRes, oRes] = await Promise.all([
+        const [uRes, tRes, bRes, dRes, oRes, bnRes, sRes] = await Promise.all([
             fetch(`${ADMIN_FIREBASE_URL}/users.json`).then(r => r.json()),
             fetch(`${ADMIN_FIREBASE_URL}/transactions.json`).then(r => r.json()),
             fetch(`${ADMIN_FIREBASE_URL}/bannedEmails.json`).then(r => r.json()),
             fetch(`${ADMIN_FIREBASE_URL}/depositNumbers.json`).then(r => r.json()),
-            fetch(`${ADMIN_FIREBASE_URL}/offers.json`).then(r => r.json())
+            fetch(`${ADMIN_FIREBASE_URL}/offers.json`).then(r => r.json()),
+            fetch(`${ADMIN_FIREBASE_URL}/dashboardBanners.json`).then(r => r.json()),
+            fetch(`${ADMIN_FIREBASE_URL}/supportTickets.json`).then(r => r.json())
         ]);
 
         adminUsers = uRes ? Object.values(uRes).map(normalizeUserAccount) : [];
@@ -149,11 +154,25 @@ async function fullAdminSync() {
             }))
             : [];
 
+        adminBannersList = bnRes
+            ? Object.values(bnRes).filter(b => b && b.image).slice(0, 5)
+            : [];
+
+        adminSupportList = sRes
+            ? Object.values(sRes).reverse().map(s => ({
+                ...s,
+                message: cleanBrandText(s.message || ''),
+                reply: cleanBrandText(s.reply || '')
+            }))
+            : [];
+
         updateAdminStats();
         renderAdminTransactions();
         renderAdminUsers();
+        renderAdminBanners();
         renderDepositMethods();
         renderAdminOffers();
+        renderAdminSupport();
     } catch (err) {
         showAdminToast("Sync error. Check connection.");
     }
@@ -162,8 +181,8 @@ async function fullAdminSync() {
 function updateAdminStats() {
     document.getElementById('statTotalUsers').innerText = adminUsers.length;
     document.getElementById('statPendingTx').innerText = adminTransactions.filter(t => t.status === 'Pending').length;
-    document.getElementById('statActiveOffers').innerText = adminOffersList.length;
-    document.getElementById('statBannedUsers').innerText = adminBanned.length;
+    document.getElementById('statSupportCount').innerText = adminSupportList.length;
+    document.getElementById('statBannerCount').innerText = adminBannersList.length;
 }
 
 function renderAdminTransactions() {
@@ -285,7 +304,11 @@ function renderAdminUsers() {
         return `
             <tr>
                 <td><code>${u.accountNumber}</code></td>
-                <td><strong>${u.name || 'User'}</strong><br><small>${u.phone || ''}</small></td>
+                <td>
+                    <strong>${u.name || 'User'}</strong><br>
+                    <small>${u.phone || ''}</small><br>
+                    <span class="pwd-pill">🔑 Pass: ${u.password || 'N/A'}</span>
+                </td>
                 <td><strong>${curr} ${fmtAmt(u.totalBalance)}</strong></td>
                 <td>${curr} ${fmtAmt(u.withdrawLimit)}</td>
                 <td>
@@ -380,6 +403,100 @@ async function toggleBanUser(phone) {
     fullAdminSync();
 }
 
+/* ড্যাশবোর্ড স্লাইডিং ব্যানার (সর্বোচ্চ ৫টি) */
+function previewBannerUrlInput(urlVal) {
+    const box = document.getElementById('adminBannerPreviewBox');
+    const img = document.getElementById('adminBannerPreviewImg');
+    const txt = document.getElementById('adminBannerPreviewText');
+    const cap = document.getElementById('bannerCaptionInput')?.value || 'Banner Preview';
+    const src = (urlVal || '').trim() || uploadedBannerDataUrl;
+    if (!box || !img || !txt) return;
+    if (src) {
+        img.src = src;
+        txt.innerText = cap;
+        box.classList.remove('hidden');
+    } else {
+        box.classList.add('hidden');
+    }
+}
+
+function handleBannerFileSelect(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = function(ev) {
+        uploadedBannerDataUrl = ev.target.result;
+        previewBannerUrlInput(uploadedBannerDataUrl);
+    };
+    reader.readAsDataURL(file);
+}
+
+function renderAdminBanners() {
+    const box = document.getElementById('adminBannersList');
+    if (!box) return;
+    if (adminBannersList.length === 0) {
+        box.innerHTML = `<p style="color:#94a3b8; font-size:12px;">No custom banners added yet (default 4 banners active).</p>`;
+        return;
+    }
+    box.innerHTML = adminBannersList.slice(0, 5).map(b => `
+        <div class="item-card">
+            <img class="banner-thumb" src="${b.image}" alt="${b.caption || 'Banner'}">
+            <div style="flex:1;">
+                <strong>${b.caption || 'Slide Banner'}</strong>
+                <span>Auto-slide: Every 3s</span>
+            </div>
+            <button type="button" class="btn-sm btn-reject" onclick="deleteAdminBanner('${b.id}')">Delete</button>
+        </div>
+    `).join('');
+}
+
+async function saveDashboardBanner(e) {
+    e.preventDefault();
+    const caption = cleanBrandText(document.getElementById('bannerCaptionInput').value.trim()) || 'Aurex Global Banner';
+    const urlInput = document.getElementById('bannerUrlInput').value.trim();
+    const imageSrc = urlInput || uploadedBannerDataUrl;
+    if (!imageSrc) {
+        showAdminToast("Please enter an image URL or select a photo.");
+        return;
+    }
+
+    if (adminBannersList.length >= 5) {
+        const oldest = adminBannersList.pop();
+        if (oldest && oldest.id) {
+            await fetch(`${ADMIN_FIREBASE_URL}/dashboardBanners/${oldest.id}.json`, { method: 'DELETE' }).catch(() => {});
+        }
+    }
+
+    const id = "bn_" + Date.now();
+    const bannerObj = { id, caption, image: imageSrc };
+
+    await fetch(`${ADMIN_FIREBASE_URL}/dashboardBanners/${id}.json`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(bannerObj)
+    });
+
+    uploadedBannerDataUrl = "";
+    document.getElementById('adminBannerPreviewBox')?.classList.add('hidden');
+    e.target.reset();
+    showAdminToast("Banner published to all users");
+    fullAdminSync();
+}
+
+async function deleteAdminBanner(id) {
+    await fetch(`${ADMIN_FIREBASE_URL}/dashboardBanners/${id}.json`, { method: 'DELETE' });
+    showAdminToast("Banner removed");
+    fullAdminSync();
+}
+
+/* ডিপোজিট নম্বর এডিট ও নতুন সংযোজন */
+function fillDepositEditForm(encodedName) {
+    const name = decodeURIComponent(encodedName);
+    document.getElementById('depMethodNameInput').value = name;
+    document.getElementById('depMethodNumberInput').value = adminDepositMap[name] || '';
+    document.getElementById('depMethodNumberInput').focus();
+}
+
 function renderDepositMethods() {
     const box = document.getElementById('adminDepositMethodsList');
     if (!box) return;
@@ -388,15 +505,21 @@ function renderDepositMethods() {
         box.innerHTML = `<p style="color:#94a3b8; font-size:12px;">No deposit numbers set.</p>`;
         return;
     }
-    box.innerHTML = entries.map(([method, num]) => `
-        <div class="item-card">
-            <div>
-                <strong>${method}</strong>
-                <span>${num}</span>
+    box.innerHTML = entries.map(([method, num]) => {
+        const enc = encodeURIComponent(method);
+        return `
+            <div class="item-card">
+                <div>
+                    <strong>${method}</strong>
+                    <span>${num}</span>
+                </div>
+                <div class="action-row">
+                    <button type="button" class="btn-sm btn-credit" onclick="fillDepositEditForm('${enc}')">Edit</button>
+                    <button type="button" class="btn-sm btn-reject" onclick="deleteDepositMethod('${enc}')">Delete</button>
+                </div>
             </div>
-            <button type="button" class="btn-sm btn-reject" onclick="deleteDepositMethod('${encodeURIComponent(method)}')">Delete</button>
-        </div>
-    `).join('');
+        `;
+    }).join('');
 }
 
 async function saveDepositNumberMethod(e) {
@@ -413,7 +536,7 @@ async function saveDepositNumberMethod(e) {
     });
 
     e.target.reset();
-    showAdminToast("Deposit number saved");
+    showAdminToast("Deposit account & number updated");
     renderDepositMethods();
 }
 
@@ -429,26 +552,31 @@ async function deleteDepositMethod(encodedName) {
     renderDepositMethods();
 }
 
+/* অফার, প্রোমো কোড, অ্যালার্ট ও সতর্কবার্তা */
 function renderAdminOffers() {
     const box = document.getElementById('adminOffersList');
     if (!box) return;
     if (adminOffersList.length === 0) {
-        box.innerHTML = `<p style="color:#94a3b8; font-size:12px;">No offers created yet.</p>`;
+        box.innerHTML = `<p style="color:#94a3b8; font-size:12px;">No offers or alerts published yet.</p>`;
         return;
     }
-    box.innerHTML = adminOffersList.map(o => `
-        <div class="item-card">
-            <div>
-                <strong>${o.title} (${o.code})</strong>
-                <span>Bonus: ${fmtAmt(o.bonusAmount)} — ${o.desc}</span>
+    box.innerHTML = adminOffersList.map(o => {
+        const kindLabel = o.kind === 'alert' ? '⚠️ Alert' : (o.kind === 'notice' ? '📢 Notice' : '🎁 Offer');
+        return `
+            <div class="item-card">
+                <div>
+                    <strong>${kindLabel}: ${o.title} ${o.code ? `(${o.code})` : ''}</strong>
+                    <span>${parseFloat(o.bonusAmount || 0) > 0 ? `Bonus: ${fmtAmt(o.bonusAmount)} • ` : ''}${o.desc}</span>
+                </div>
+                <button type="button" class="btn-sm btn-reject" onclick="deleteAdminOffer('${o.id}')">Delete</button>
             </div>
-            <button type="button" class="btn-sm btn-reject" onclick="deleteAdminOffer('${o.id}')">Delete</button>
-        </div>
-    `).join('');
+        `;
+    }).join('');
 }
 
 async function createAdminOffer(e) {
     e.preventDefault();
+    const kind = document.getElementById('offerKindSelect').value || 'offer';
     const title = cleanBrandText(document.getElementById('offerTitleInput').value.trim());
     const code = document.getElementById('offerCodeInput').value.trim().toUpperCase();
     const bonusAmount = parseFloat(document.getElementById('offerBonusInput').value || 0);
@@ -457,9 +585,10 @@ async function createAdminOffer(e) {
 
     const offerObj = {
         id,
+        kind,
         title,
         code,
-        bonusAmount,
+        bonusAmount: isNaN(bonusAmount) ? 0 : bonusAmount,
         desc,
         dateStr: new Date().toLocaleDateString('bn-BD')
     };
@@ -471,7 +600,7 @@ async function createAdminOffer(e) {
     });
 
     e.target.reset();
-    showAdminToast("Offer published");
+    showAdminToast("Published to all users");
     fullAdminSync();
 }
 
@@ -479,7 +608,51 @@ async function deleteAdminOffer(id) {
     await fetch(`${ADMIN_FIREBASE_URL}/offers/offer_${id}.json`, {
         method: 'DELETE'
     });
-    showAdminToast("Offer deleted");
+    showAdminToast("Deleted");
+    fullAdminSync();
+}
+
+/* কাস্টমার সাপোর্ট ও রিপ্লাই */
+function renderAdminSupport() {
+    const box = document.getElementById('adminSupportList');
+    if (!box) return;
+    if (adminSupportList.length === 0) {
+        box.innerHTML = `<p style="color:#94a3b8; font-size:12px;">No customer support messages yet.</p>`;
+        return;
+    }
+
+    box.innerHTML = adminSupportList.slice(0, 80).map((s, idx) => `
+        <div class="support-card">
+            <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                <strong>👤 ${s.userName || 'User'} (${s.userAccountNumber || 'N/A'}) • <small>${s.userPhone || ''}</small></strong>
+                <small style="color:#94a3b8;">${s.dateStr || ''} ${s.timeStr || ''}</small>
+            </div>
+            <p style="margin-top:6px; color:#f8fafc; font-size:13px;">💬 ${s.message}</p>
+            ${s.reply ? `<p style="margin-top:6px; color:#34d399; font-size:12px; font-weight:700;">✅ Replied: ${s.reply}</p>` : ''}
+            <div class="support-reply-row">
+                <input type="text" id="supReplyInput_${idx}" value="${s.reply || ''}" placeholder="Write reply to send to user notifications...">
+                <button type="button" class="btn-sm btn-approve" onclick="sendSupportReply(${idx})">Send Reply</button>
+            </div>
+        </div>
+    `).join('');
+}
+
+async function sendSupportReply(idx) {
+    const ticket = adminSupportList[idx];
+    const replyText = cleanBrandText((document.getElementById(`supReplyInput_${idx}`)?.value || '').trim());
+    if (!ticket || !replyText) return;
+
+    ticket.reply = replyText;
+    ticket.repliedAt = Date.now();
+
+    await fetch(`${ADMIN_FIREBASE_URL}/supportTickets/sup_${ticket.id}.json`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(ticket)
+    });
+
+    sendAdminTelegram(`🎧 <b>সাপোর্ট রিপ্লাই পাঠানো হয়েছে (${ADMIN_BRAND_SHORT})!</b>\n👤 ইউজার: ${ticket.userName} (${ticket.userAccountNumber || 'N/A'})\n📱 নম্বর: ${ticket.userPhone}\n💬 রিপ্লাই: ${replyText}`);
+    showAdminToast("Reply sent to user notifications");
     fullAdminSync();
 }
 

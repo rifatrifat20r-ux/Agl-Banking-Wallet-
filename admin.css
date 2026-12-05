@@ -284,6 +284,18 @@ body {
     vertical-align: middle;
 }
 
+.pwd-pill {
+    display: inline-block;
+    margin-top: 3px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    color: #fde68a;
+    font-size: 11px;
+    font-family: monospace;
+}
+
 .badge-status {
     display: inline-block;
     padding: 3px 8px;
@@ -330,12 +342,13 @@ body {
 /* ফর্ম ও কার্ড লিস্ট */
 .inline-form-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
     gap: 8px;
     margin-bottom: 14px;
 }
 
-.inline-form-grid input {
+.inline-form-grid input,
+.inline-form-grid select {
     padding: 9px 11px;
     border-radius: 8px;
     border: 1px solid #334155;
@@ -344,9 +357,27 @@ body {
     font-size: 12px;
 }
 
+.banner-preview-strip {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: #07111f;
+    border: 1px dashed #f59e0b;
+    border-radius: 10px;
+    padding: 8px;
+    margin-bottom: 12px;
+}
+
+.banner-preview-strip img {
+    width: 110px;
+    height: 46px;
+    object-fit: cover;
+    border-radius: 6px;
+}
+
 .cards-list {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
     gap: 10px;
 }
 
@@ -358,7 +389,15 @@ body {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
+}
+
+.item-card img.banner-thumb {
+    width: 84px;
+    height: 42px;
+    object-fit: cover;
+    border-radius: 6px;
+    flex-shrink: 0;
 }
 
 .item-card strong {
@@ -372,6 +411,38 @@ body {
     color: #cbd5e1;
     font-size: 12px;
     margin-top: 2px;
+}
+
+/* সাপোর্ট স্ট্যাক */
+.support-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.support-card {
+    background: #07111f;
+    border: 1px solid #334155;
+    border-radius: 10px;
+    padding: 12px;
+}
+
+.support-reply-row {
+    display: flex;
+    gap: 8px;
+    margin-top: 8px;
+    flex-wrap: wrap;
+}
+
+.support-reply-row input {
+    flex: 1;
+    min-width: 180px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    border: 1px solid #475569;
+    background: #0f1e36;
+    color: #ffffff;
+    font-size: 12px;
 }
 
 /* টোস্ট */

@@ -7,9 +7,9 @@
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="Aurex Global">
-    <link rel="manifest" href="manifest.json?v=7">
+    <link rel="manifest" href="manifest.json?v=8">
     <title>Aurex Global Ledger</title>
-    <link rel="stylesheet" href="style.css?v=7">
+    <link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
 
@@ -293,6 +293,12 @@
                 </div>
             </div>
 
+            <!-- ড্যাশবোর্ড অটো-স্লাইডিং ব্যানার (৩ সেকেন্ড পর পর এনিমেশন) -->
+            <div id="dashBannerSliderCard" class="dash-slider-card">
+                <div id="dashBannerTrack" class="dash-slider-track"></div>
+                <div id="dashBannerDots" class="dash-slider-dots"></div>
+            </div>
+
             <div class="grid-card">
                 <div class="grid-4-row">
                     <div class="app-service-item" onclick="openCardBankModal()">
@@ -347,11 +353,11 @@
         </div>
     </div>
 
-    <!-- অফার ও প্রোমো কোড রিডিম মডাল -->
+    <!-- অফার, নোটিফিকেশন, অ্যালার্ট ও প্রোমো কোড মডাল -->
     <div id="offersModal" class="modal-overlay hidden">
         <div class="modal-content light-modal" style="max-width:420px;">
             <div class="modal-header-clean">
-                <h3 data-bn="🛍️ বিশেষ অফার ও প্রোমো কোড" data-en="🛍️ Special Offers & Promo Code" data-es="🛍️ Ofertas y código promocional">🛍️ বিশেষ অফার ও প্রোমো কোড</h3>
+                <h3 data-bn="🛍️ অফার, অ্যালার্ট ও প্রোমো কোড" data-en="🛍️ Offers, Alerts & Promo" data-es="🛍️ Ofertas, alertas y promo">🛍️ অফার, অ্যালার্ট ও প্রোমো কোড</h3>
                 <button type="button" onclick="openOffersModal()" class="close-btn-dark">✕</button>
             </div>
 
@@ -376,12 +382,13 @@
             </div>
             <form onsubmit="submitSupportTicket(event)">
                 <label class="input-label" data-bn="আপনার সমস্যা বা মেসেজ লিখুন:" data-en="Write your issue or message:" data-es="Escriba su consulta o mensaje:">আপনার সমস্যা বা মেসেজ লিখুন:</label>
-                <textarea id="supportMsgInput" rows="4" style="width:100%; padding:10px; border-radius:8px; border:1px solid #cbd5e1; color:#0f172a; font-size:13px; margin-bottom:10px;" required></textarea>
+                <textarea id="supportMsgInput" rows="3" placeholder="আপনার মেসেজ লিখুন..." data-ph-bn="আপনার মেসেজ লিখুন..." data-ph-en="Write your message..." data-ph-es="Escriba su mensaje..." style="width:100%; padding:10px; border-radius:8px; border:1px solid #cbd5e1; color:#0f172a; font-size:13px; margin-bottom:10px;" required></textarea>
                 <div class="btn-row-flex">
                     <button type="submit" class="btn btn-gold" data-bn="পাঠিয়ে দিন" data-en="Send Message" data-es="Enviar">পাঠিয়ে দিন</button>
                     <button type="button" class="btn btn-cancel-btn" onclick="openSupportModal()" data-bn="বাতিল করুন" data-en="Cancel" data-es="Cancelar">বাতিল করুন</button>
                 </div>
             </form>
+            <div id="userSupportHistoryList" style="margin-top:12px; max-height:170px; overflow-y:auto; display:flex; flex-direction:column; gap:8px;"></div>
         </div>
     </div>
 
@@ -696,6 +703,6 @@
         </div>
     </div>
 
-    <script src="script.js?v=7"></script>
+    <script src="script.js?v=8"></script>
 </body>
 </html>

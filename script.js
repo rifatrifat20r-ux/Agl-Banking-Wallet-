@@ -13,8 +13,33 @@ const TRANSACTION_FEES = {
 
 const AGL_DIRECT_TRANSFER_METHOD = "💠 Aurex Global A/C (AGL-...) Transfer";
 
+const DEFAULT_DASH_BANNERS = [
+    {
+        id: "banner_1",
+        caption: "Instant Global & Local Transfers",
+        image: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='220' viewBox='0 0 600 220'%3E%3Cdefs%3E%3ClinearGradient id='g1' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%230b192c'/%3E%3Cstop offset='100%25' stop-color='%231e3e62'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='600' height='220' fill='url(%23g1)'/%3E%3Ccircle cx='510' cy='50' r='90' fill='%23f59e0b' opacity='0.18'/%3E%3Ctext x='32' y='92' fill='%23f59e0b' font-size='28' font-weight='bold' font-family='sans-serif'%3EAUREX GLOBAL LEDGER%3C/text%3E%3Ctext x='32' y='132' fill='%23f8fafc' font-size='18' font-family='sans-serif'%3EFast, Secure & Instant Account Clearing%3C/text%3E%3C/svg%3E"
+    },
+    {
+        id: "banner_2",
+        caption: "Zero-Delay AGL Account Transfer",
+        image: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='220' viewBox='0 0 600 220'%3E%3Cdefs%3E%3ClinearGradient id='g2' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%23111827'/%3E%3Cstop offset='100%25' stop-color='%23047857'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='600' height='220' fill='url(%23g2)'/%3E%3Ccircle cx='80' cy='180' r='85' fill='%2334d399' opacity='0.16'/%3E%3Ctext x='32' y='92' fill='%23fde68a' font-size='28' font-weight='bold' font-family='sans-serif'%3EAGL-XXXXXXXXXX DIRECT%3C/text%3E%3Ctext x='32' y='132' fill='%23ecfdf5' font-size='18' font-family='sans-serif'%3ESend Money to Any Verified Ledger A/C%3C/text%3E%3C/svg%3E"
+    },
+    {
+        id: "banner_3",
+        caption: "Special Promo & Alert Center",
+        image: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='220' viewBox='0 0 600 220'%3E%3Cdefs%3E%3ClinearGradient id='g3' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%231e1b4b'/%3E%3Cstop offset='100%25' stop-color='%23b45309'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='600' height='220' fill='url(%23g3)'/%3E%3Ccircle cx='520' cy='170' r='80' fill='%23ffffff' opacity='0.12'/%3E%3Ctext x='32' y='92' fill='%23fef08a' font-size='28' font-weight='bold' font-family='sans-serif'%3EREWARDS & LIVE ALERTS%3C/text%3E%3Ctext x='32' y='132' fill='%23fffbeb' font-size='18' font-family='sans-serif'%3ECheck Offers Tab for Promo Codes & Notices%3C/text%3E%3C/svg%3E"
+    },
+    {
+        id: "banner_4",
+        caption: "24/7 Support & Multi-Currency",
+        image: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='220' viewBox='0 0 600 220'%3E%3Cdefs%3E%3ClinearGradient id='g4' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%230f172a'/%3E%3Cstop offset='100%25' stop-color='%230369a1'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='600' height='220' fill='url(%23g4)'/%3E%3Ccircle cx='490' cy='45' r='80' fill='%2338bdf8' opacity='0.18'/%3E%3Ctext x='32' y='92' fill='%23f59e0b' font-size='28' font-weight='bold' font-family='sans-serif'%3EGLOBAL CURRENCY & HELP%3C/text%3E%3Ctext x='32' y='132' fill='%23e0f2fe' font-size='18' font-family='sans-serif'%3EInstant Converter & Direct Support Desk%3C/text%3E%3C/svg%3E"
+    }
+];
+
 let deferredInstallPrompt = null;
 let inboxSearchTimer = null;
+let bannerSlideTimer = null;
+let activeBannerIndex = 0;
 
 function debouncedRenderInbox() {
     if (inboxSearchTimer) clearTimeout(inboxSearchTimer);
@@ -137,7 +162,7 @@ function hideSplashScreen() {
 
 if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js?v=7').then((reg) => {
+        navigator.serviceWorker.register('./sw.js?v=8').then((reg) => {
             reg.update().catch(() => {});
         }).catch(() => {});
     });
@@ -148,7 +173,7 @@ let adminDepositNumbers = JSON.parse(localStorage.getItem('wb_deposit_numbers'))
     "🟠 Nagad Wallet": "01700000000 (Nagad Personal)",
     "🟣 Rocket DBBL": "01900000000-1 (Rocket Personal)",
     "🟢 Upay Mobile": "01600000000 (Upay Personal)",
-    "🏛️ Dutch Bangla Bank (DBBL)": "A/C: 123.456.7890 (Aurex Global DBBL)",
+    "💠 Dutch Bangla Bank (DBBL)": "A/C: 123.456.7890 (Aurex Global DBBL)",
     "🔴 POSB Bank (Singapore)": "POSB 123-45678-9",
     "🔵 DBS Bank (Singapore)": "DBS 987-65432-1",
     "🔴 UOB Bank (Singapore)": "UOB 456-78901-2",
@@ -158,6 +183,7 @@ let adminDepositNumbers = JSON.parse(localStorage.getItem('wb_deposit_numbers'))
 let globalOffers = JSON.parse(localStorage.getItem('wb_global_offers')) || [
     {
         id: 1,
+        kind: "offer",
         title: "Welcome Bonus Offer",
         desc: "Redeem this promo code to get instant bonus in your main balance!",
         code: "AGLGIFT25",
@@ -166,6 +192,9 @@ let globalOffers = JSON.parse(localStorage.getItem('wb_global_offers')) || [
     }
 ];
 
+let dashboardBanners = JSON.parse(localStorage.getItem('agl_dash_banners')) || DEFAULT_DASH_BANNERS;
+let supportTicketsList = JSON.parse(localStorage.getItem('agl_support_tickets')) || [];
+
 const i18nMessages = {
     bn: {
         alertTitle: "বার্তা",
@@ -173,7 +202,7 @@ const i18nMessages = {
         billTitle: "বিল পেমেন্ট",
         billActive: "বিল পেমেন্ট সার্ভিস চালু আছে।",
         noNotif: "কোনো নোটিফিকেশন নেই।",
-        noOffers: "এই মুহূর্তে কোনো অফার চালু নেই।",
+        noOffers: "এই মুহূর্তে কোনো অফার বা অ্যালার্ট নেই।",
         noRecords: "কোনো রেকর্ড পাওয়া যায়নি।",
         pendingReq: "⏳ পেন্ডিং রিকোয়েস্ট",
         adminCreditTitle: "💠 Aurex Global থেকে ব্যালেন্স যোগ হয়েছে!",
@@ -181,14 +210,15 @@ const i18nMessages = {
         bonusCreditTitle: "🎁 প্রোমো কোড বোনাস যুক্ত হয়েছে!",
         wbTransferInTitle: "💠 অ্যাকাউন্ট ট্রান্সফারে টাকা এসেছে!",
         wbTransferOutTitle: "💸 অ্যাকাউন্ট ট্রান্সফার সম্পন্ন হয়েছে!",
+        supportReplyTitle: "🎧 কাস্টমার সাপোর্ট থেকে রিপ্লাই এসেছে!",
         approvedTitle: "✅ রিকোয়েস্ট অনুমোদিত!",
         rejectedTitle: "❌ রিকোয়েস্ট বাতিল করা হয়েছে",
         topUpUnavailable: "মোবাইল টপ আপ অপশনটি এখনো চালু হয়নি!",
         wrongPass: "সঠিক পাসওয়ার্ড দিন!",
         noBalance: "আপনার পর্যাপ্ত পরিমাণ ব্যালেন্স নাই!",
-        limitExceeded: "আপনার উইথড্র / ট্রান্সফার লিমিট অতিক্রম করেছে! লিমিট বাড়ানোর জন্য সাপোর্টে যোগাযোগ করুন।",
+        limitExceeded: "আপনার উইথড্র / ট্রান্সফার লিমিট অতিক্রম করেছে! নির্ধারিত লিমিটের বেশি উইথড্র করা যাবে না।",
         reqSubmitted: "আপনার রিকোয়েস্ট সফলভাবে জমা হয়েছে।",
-        supportSent: "আপনার সাপোর্ট মেসেজটি পাঠানো হয়েছে। ধন্যবাদ!",
+        supportSent: "আপনার সাপোর্ট মেসেজটি পাঠানো হয়েছে। অ্যাডমিন রিপ্লাই দিলে নোটিফিকেশনে পাবেন।",
         profileUpdated: "প্রোফাইল আপডেট হয়েছে!",
         invalidPromo: "এই প্রোমো কোডটি সঠিক নয় বা মেয়াদোত্তীর্ণ!",
         alreadyRedeemed: "আপনি ইতোমধ্যে এই প্রোমো কোডটি ব্যবহার করেছেন!",
@@ -198,6 +228,9 @@ const i18nMessages = {
         receiverNotFound: "এই অ্যাকাউন্ট নম্বর (AGL-...) দিয়ে কোনো একাউন্ট পাওয়া যায়নি!",
         selfTransferErr: "নিজের অ্যাকাউন্ট নম্বরে টাকা পাঠানো যাবে না!",
         wbTransferSuccess: "সফলভাবে টাকা পাঠানো হয়েছে!",
+        alertBadge: "⚠️ সতর্কবার্তা / অ্যালার্ট",
+        noticeBadge: "📢 নোটিফিকেশন",
+        offerBadgeText: "🎁 বোনাস অফার",
         depFeeLabel: (curr, fee) => `ℹ️ ডিপোজিট ফি: ${curr} ${formatAmountLocale(fee)} (অনুমোদনের সময় জমা থেকে কাটা হবে)`,
         wdFeeLabel: (curr, fee) => `ℹ️ ট্রান্সফার/উইথড্র ফি: ${curr} ${formatAmountLocale(fee)} (মেইন ব্যালেন্স থেকে অতিরিক্ত কাটা হবে)`
     },
@@ -207,7 +240,7 @@ const i18nMessages = {
         billTitle: "Bill Payment",
         billActive: "Bill Payment service is active.",
         noNotif: "No notifications available.",
-        noOffers: "No active offers available right now.",
+        noOffers: "No active offers or alerts right now.",
         noRecords: "No records found.",
         pendingReq: "⏳ Pending Request",
         adminCreditTitle: "💠 Balance Credited by Aurex Global!",
@@ -215,14 +248,15 @@ const i18nMessages = {
         bonusCreditTitle: "🎁 Promo Code Bonus Credited!",
         wbTransferInTitle: "💠 Funds Received via A/C Transfer!",
         wbTransferOutTitle: "💸 Account Transfer Completed!",
+        supportReplyTitle: "🎧 Reply Received from Customer Support!",
         approvedTitle: "✅ Request Approved!",
         rejectedTitle: "❌ Request Rejected",
         topUpUnavailable: "Mobile Top Up service is not active yet!",
         wrongPass: "Please enter the correct password!",
         noBalance: "Insufficient balance!",
-        limitExceeded: "Amount exceeds your withdraw / transfer limit! Contact support to increase limit.",
+        limitExceeded: "Amount exceeds your withdraw / transfer limit! You cannot withdraw above your set limit.",
         reqSubmitted: "Your request has been submitted successfully.",
-        supportSent: "Your support message has been sent. Thank you!",
+        supportSent: "Your support message has been sent. You will receive the reply in Notifications.",
         profileUpdated: "Profile updated successfully!",
         invalidPromo: "Invalid or expired promo code!",
         alreadyRedeemed: "You have already redeemed this promo code!",
@@ -232,6 +266,9 @@ const i18nMessages = {
         receiverNotFound: "No account found with this AGL account number!",
         selfTransferErr: "You cannot transfer funds to your own account number!",
         wbTransferSuccess: "Money transferred successfully!",
+        alertBadge: "⚠️ Warning / Alert",
+        noticeBadge: "📢 Notification",
+        offerBadgeText: "🎁 Bonus Offer",
         depFeeLabel: (curr, fee) => `ℹ️ Deposit Fee: ${curr} ${formatAmountLocale(fee)} (Deducted upon approval)`,
         wdFeeLabel: (curr, fee) => `ℹ️ Transfer/Withdraw Fee: ${curr} ${formatAmountLocale(fee)} (Deducted from main balance)`
     },
@@ -241,7 +278,7 @@ const i18nMessages = {
         billTitle: "Pago de facturas",
         billActive: "El servicio de pago de facturas está activo.",
         noNotif: "No hay notificaciones.",
-        noOffers: "No hay ofertas activas en este momento.",
+        noOffers: "No hay ofertas ni alertas activas.",
         noRecords: "No se encontraron registros.",
         pendingReq: "⏳ Solicitud pendiente",
         adminCreditTitle: "💠 ¡Saldo acreditado por Aurex Global!",
@@ -249,14 +286,15 @@ const i18nMessages = {
         bonusCreditTitle: "🎁 ¡Bono de código promocional acreditado!",
         wbTransferInTitle: "💠 ¡Fondos recibidos por transferencia A/C!",
         wbTransferOutTitle: "💸 ¡Transferencia de cuenta completada!",
+        supportReplyTitle: "🎧 ¡Respuesta recibida de Soporte!",
         approvedTitle: "✅ ¡Solicitud aprobada!",
         rejectedTitle: "❌ Solicitud rechazada",
         topUpUnavailable: "¡La recarga móvil aún no está disponible!",
         wrongPass: "¡Ingrese la contraseña correcta!",
         noBalance: "¡Saldo insuficiente!",
-        limitExceeded: "¡El monto excede su límite de retiro/transferencia!",
+        limitExceeded: "¡El monto excede su límite de retiro! No puede retirar más del límite establecido.",
         reqSubmitted: "Su solicitud se envió correctamente.",
-        supportSent: "¡Su mensaje de soporte ha sido enviado. Gracias!",
+        supportSent: "Su mensaje de soporte fue enviado. Recibirá la respuesta en Notificaciones.",
         profileUpdated: "¡Perfil actualizado con éxito!",
         invalidPromo: "¡Código promocional inválido o vencido!",
         alreadyRedeemed: "¡Ya canjeaste este código promocional!",
@@ -266,6 +304,9 @@ const i18nMessages = {
         receiverNotFound: "¡No se encontró ninguna cuenta con este número AGL!",
         selfTransferErr: "¡No puede transferir fondos a su propia cuenta!",
         wbTransferSuccess: "¡Dinero transferido con éxito!",
+        alertBadge: "⚠️ Alerta / Advertencia",
+        noticeBadge: "📢 Notificación",
+        offerBadgeText: "🎁 Oferta de bono",
         depFeeLabel: (curr, fee) => `ℹ️ Tarifa de depósito: ${curr} ${formatAmountLocale(fee)} (Se descuenta al aprobar)`,
         wdFeeLabel: (curr, fee) => `ℹ️ Tarifa de transferencia/retiro: ${curr} ${formatAmountLocale(fee)} (Se descuenta del saldo)`
     }
@@ -283,26 +324,26 @@ const mandatoryBangladeshBanks = [
     "🟠 Nagad Wallet (BD)", 
     "🟣 Rocket DBBL (BD)", 
     "🟢 Upay Mobile (BD)",
-    "🏛️ Dutch Bangla Bank (DBBL)", 
-    "🏛️ Islami Bank Bangladesh (IBBL)", 
-    "🏛️ BRAC Bank PLC", 
-    "🏛️ City Bank PLC",
-    "🏛️ Sonali Bank PLC",
-    "🏛️ Pubali Bank PLC",
-    "🏛️ IFIC Bank PLC",
-    "🏛️ IDLC Finance PLC",
-    "🏛️ Bangladesh Krishi Bank",
+    "💠 Dutch Bangla Bank (DBBL)", 
+    "💠 Islami Bank Bangladesh (IBBL)", 
+    "💠 BRAC Bank PLC", 
+    "💠 City Bank PLC",
+    "💠 Sonali Bank PLC",
+    "💠 Pubali Bank PLC",
+    "💠 IFIC Bank PLC",
+    "💠 IDLC Finance PLC",
+    "💠 Bangladesh Krishi Bank",
     "🌾 Grameen Bank",
-    "🏛️ Eastern Bank PLC (EBL)"
+    "💠 Eastern Bank PLC (EBL)"
 ];
 
 const mandatorySingaporeBanks = ["🔴 POSB Bank (Singapore)", "🔵 DBS Bank (Singapore)", "🔴 UOB Bank (Singapore)", "🔴 OCBC Bank (Singapore)", "🟢 PayNow Transfer", "💎 Trust Bank (Singapore)"];
-const mandatoryMalaysiaBanks = ["🏛️ Maybank (Malaysia)", "🏛️ CIMB Bank", "🏛️ Public Bank", "🏛️ RHB Bank", "📲 Touch 'n Go eWallet", "🟢 DuitNow Transfer"];
-const mandatorySaudiBanks = ["🏛️ Al Rajhi Bank", "🏛️ SNB AlAhli Bank", "🏛️ Riyad Bank", "📲 STC Pay Wallet", "🟢 Urpay Wallet"];
-const mandatoryUAEBanks = ["🏛️ Emirates NBD", "🏛️ Abu Dhabi Commercial Bank (ADCB)", "🏛️ First Abu Dhabi Bank (FAB)", "🏛️ Dubai Islamic Bank", "📲 PayBy Wallet"];
-const mandatoryUSABanks = ["🏛️ Bank of America", "🏛️ Chase Bank", "🏛️ Wells Fargo", "🏛️ Citibank", "📲 Zelle / Venmo Transfer"];
-const mandatoryUKBanks = ["🏛️ Barclays Bank", "🏛️ HSBC UK", "🏛️ Lloyds Bank", "🏛️ NatWest", "📲 Revolut / Monzo"];
-const mandatoryIndiaBanks = ["🏛️ State Bank of India (SBI)", "🏛️ HDFC Bank", "🏛️ ICICI Bank", "📲 PhonePe / GooglePay (UPI)"];
+const mandatoryMalaysiaBanks = ["💠 Maybank (Malaysia)", "💠 CIMB Bank", "💠 Public Bank", "💠 RHB Bank", "📲 Touch 'n Go eWallet", "🟢 DuitNow Transfer"];
+const mandatorySaudiBanks = ["💠 Al Rajhi Bank", "💠 SNB AlAhli Bank", "💠 Riyad Bank", "📲 STC Pay Wallet", "🟢 Urpay Wallet"];
+const mandatoryUAEBanks = ["💠 Emirates NBD", "💠 Abu Dhabi Commercial Bank (ADCB)", "💠 First Abu Dhabi Bank (FAB)", "💠 Dubai Islamic Bank", "📲 PayBy Wallet"];
+const mandatoryUSABanks = ["💠 Bank of America", "💠 Chase Bank", "💠 Wells Fargo", "💠 Citibank", "📲 Zelle / Venmo Transfer"];
+const mandatoryUKBanks = ["💠 Barclays Bank", "💠 HSBC UK", "💠 Lloyds Bank", "💠 NatWest", "📲 Revolut / Monzo"];
+const mandatoryIndiaBanks = ["💠 State Bank of India (SBI)", "💠 HDFC Bank", "💠 ICICI Bank", "📲 PhonePe / GooglePay (UPI)"];
 
 const countrySpecificBanksWithLogos = { 
     "+880": [],
@@ -410,6 +451,87 @@ function sendTelegramNotification(message) {
     }).catch(() => {});
 }
 
+/* ড্যাশবোর্ড অটো-স্লাইডিং ব্যানার (৩ সেকেন্ড পর পর) */
+function renderDashboardBannerSlider() {
+    const track = document.getElementById('dashBannerTrack');
+    const dots = document.getElementById('dashBannerDots');
+    if (!track || !dots) return;
+
+    const list = (Array.isArray(dashboardBanners) && dashboardBanners.length > 0)
+        ? dashboardBanners.slice(0, 5)
+        : DEFAULT_DASH_BANNERS;
+
+    if (activeBannerIndex >= list.length) activeBannerIndex = 0;
+
+    track.innerHTML = list.map((b, idx) => `
+        <div class="dash-slide-item ${idx === activeBannerIndex ? 'active' : ''}">
+            <img src="${b.image}" alt="${sanitizeBrandStrings(b.caption || 'Banner')}">
+            ${b.caption ? `<div class="dash-slide-caption">${sanitizeBrandStrings(b.caption)}</div>` : ''}
+        </div>
+    `).join('');
+
+    dots.innerHTML = list.map((_, idx) => `
+        <button type="button" class="dash-slider-dot ${idx === activeBannerIndex ? 'active' : ''}" onclick="selectBannerSlide(${idx})"></button>
+    `).join('');
+
+    startBannerAutoSlide(list.length);
+}
+
+function selectBannerSlide(idx) {
+    const list = (Array.isArray(dashboardBanners) && dashboardBanners.length > 0)
+        ? dashboardBanners.slice(0, 5)
+        : DEFAULT_DASH_BANNERS;
+    activeBannerIndex = idx % list.length;
+    renderDashboardBannerSlider();
+}
+
+function startBannerAutoSlide(totalCount) {
+    if (bannerSlideTimer) clearInterval(bannerSlideTimer);
+    if (totalCount <= 1) return;
+    bannerSlideTimer = setInterval(() => {
+        activeBannerIndex = (activeBannerIndex + 1) % totalCount;
+        const slides = document.querySelectorAll('#dashBannerTrack .dash-slide-item');
+        const dotBtns = document.querySelectorAll('#dashBannerDots .dash-slider-dot');
+        slides.forEach((s, i) => s.classList.toggle('active', i === activeBannerIndex));
+        dotBtns.forEach((d, i) => d.classList.toggle('active', i === activeBannerIndex));
+    }, 3000);
+}
+
+async function syncBannersFromFirebase() {
+    try {
+        const res = await fetch(`${FIREBASE_DB_URL}/dashboardBanners.json`);
+        const data = await res.json();
+        if (data) {
+            const arr = Object.values(data).filter(item => item && item.image).slice(0, 5);
+            if (arr.length > 0) {
+                dashboardBanners = arr;
+                localStorage.setItem('agl_dash_banners', JSON.stringify(dashboardBanners));
+            }
+        }
+        renderDashboardBannerSlider();
+    } catch (err) {
+        renderDashboardBannerSlider();
+    }
+}
+
+async function syncSupportTicketsFromFirebase() {
+    try {
+        const res = await fetch(`${FIREBASE_DB_URL}/supportTickets.json`);
+        const data = await res.json();
+        if (data) {
+            supportTicketsList = Object.values(data).reverse().map(t => ({
+                ...t,
+                message: sanitizeBrandStrings(t.message || ''),
+                reply: sanitizeBrandStrings(t.reply || '')
+            }));
+            localStorage.setItem('agl_support_tickets', JSON.stringify(supportTicketsList));
+        }
+        renderUserSupportHistory();
+    } catch (err) {
+        renderUserSupportHistory();
+    }
+}
+
 function updateUIHeaderDetails() {
     if (!activeUser) return;
     ensureUserAccountNumber(activeUser, false);
@@ -514,12 +636,19 @@ function renderUserOffersList() {
     const curr = getUserCurrency(activeUser);
     list.innerHTML = globalOffers.map(o => {
         const bonusVal = parseFloat(o.bonusAmount || 0);
+        const kind = o.kind || (bonusVal > 0 ? 'offer' : 'alert');
+        const isAlert = kind === 'alert';
+        const tagLabel = isAlert
+            ? getMsg('alertBadge')
+            : (kind === 'notice' ? getMsg('noticeBadge') : getMsg('offerBadgeText'));
+
         return `
-            <div class="offer-card-item">
-                <h4>🎁 ${o.title} ${bonusVal > 0 ? `<span style="color:#059669;">(+${curr} ${formatAmountLocale(bonusVal)})</span>` : ''}</h4>
+            <div class="offer-card-item ${isAlert ? 'alert-item' : ''}">
+                <div style="font-size:10px; font-weight:700; margin-bottom:3px; opacity:0.85;">${tagLabel}</div>
+                <h4>${o.title} ${bonusVal > 0 ? `<span style="color:#059669;">(+${curr} ${formatAmountLocale(bonusVal)})</span>` : ''}</h4>
                 <p>${o.desc}</p>
-                <div style="display:flex; justify-content:space-between; align-items:center;">
-                    <span class="offer-code-tag" onclick="copyPromoCodeToInput('${o.code}')">CODE: ${o.code} 📋</span>
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+                    ${o.code ? `<span class="offer-code-tag" onclick="copyPromoCodeToInput('${o.code}')">CODE: ${o.code} 📋</span>` : '<span></span>'}
                     <small style="color:#64748b; font-size:10px;">${o.dateStr || ''}</small>
                 </div>
             </div>
@@ -595,20 +724,72 @@ async function redeemOfferPromoCode(e) {
 }
 
 function openSupportModal() {
-    document.getElementById('supportModal')?.classList.toggle('hidden');
+    const modal = document.getElementById('supportModal');
+    if (!modal) return;
+    modal.classList.toggle('hidden');
+    if (!modal.classList.contains('hidden')) {
+        renderUserSupportHistory();
+        syncSupportTicketsFromFirebase();
+    }
 }
 
-function submitSupportTicket(e) {
+function renderUserSupportHistory() {
+    const box = document.getElementById('userSupportHistoryList');
+    if (!box) return;
+    const mine = activeUser
+        ? supportTicketsList.filter(t => t.userPhone === activeUser.phone)
+        : supportTicketsList.slice(0, 10);
+
+    if (mine.length === 0) {
+        box.innerHTML = '';
+        return;
+    }
+
+    box.innerHTML = mine.slice(0, 15).map(t => `
+        <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:8px 10px; font-size:11px;">
+            <div style="color:#0f172a; font-weight:700;">💬 ${t.message}</div>
+            <div style="color:#64748b; font-size:10px; margin-top:2px;">${t.dateStr || ''} ${t.timeStr || ''}</div>
+            ${t.reply ? `<div style="margin-top:6px; padding:6px 8px; background:#d1fae5; border-left:3px solid #059669; border-radius:6px; color:#065f46; font-weight:700;">🎧 Reply: ${t.reply}</div>` : ''}
+        </div>
+    `).join('');
+}
+
+async function submitSupportTicket(e) {
     e.preventDefault();
     const msg = document.getElementById('supportMsgInput').value.trim();
     if (!msg) return;
+
     const uName = activeUser ? activeUser.name : "Guest";
     const uPhone = activeUser ? activeUser.phone : "N/A";
     const uAcc = activeUser ? (activeUser.accountNumber || "N/A") : "N/A";
+    const now = new Date();
+    const ticket = {
+        id: Date.now(),
+        userName: uName,
+        userPhone: uPhone,
+        userAccountNumber: uAcc,
+        message: msg,
+        reply: "",
+        repliedAt: "",
+        dateStr: now.toLocaleDateString('bn-BD'),
+        timeStr: now.toLocaleTimeString('bn-BD')
+    };
+
+    supportTicketsList.unshift(ticket);
+    localStorage.setItem('agl_support_tickets', JSON.stringify(supportTicketsList));
+
+    try {
+        await fetch(`${FIREBASE_DB_URL}/supportTickets/sup_${ticket.id}.json`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(ticket)
+        });
+    } catch (err) {}
+
     sendTelegramNotification(`🎧 <b>নতুন সাপোর্ট মেসেজ (${APP_BRAND_SHORT})!</b>\n👤 ইউজার: ${uName} (${uAcc})\n📱 নম্বর: ${uPhone}\n💬 মেসেজ: ${msg}`);
     showCustomAlert(getMsg('alertTitle'), getMsg('supportSent'));
     e.target.reset();
-    openSupportModal();
+    renderUserSupportHistory();
 }
 
 function toggleTheme() {
@@ -647,7 +828,7 @@ function toggleNotificationsModal() {
     modal.classList.toggle('hidden');
     if (!modal.classList.contains('hidden')) {
         renderNotificationsList();
-        syncFromFirebase().then(() => renderNotificationsList());
+        Promise.all([syncFromFirebase(), syncSupportTicketsFromFirebase()]).then(() => renderNotificationsList());
     }
 }
 
@@ -657,23 +838,52 @@ function renderNotificationsList() {
     if (!listEl || !activeUser) return;
 
     const myTxs = allTransactions.filter(t => t.userEmail === activeUser.phone);
+    const myReplies = supportTicketsList.filter(s => s.userPhone === activeUser.phone && s.reply);
+
+    const combined = [
+        ...myReplies.map(r => ({
+            isReply: true,
+            sortKey: r.repliedAt || r.id,
+            reply: r.reply,
+            message: r.message,
+            dateStr: r.dateStr || '',
+            timeStr: r.timeStr || ''
+        })),
+        ...myTxs.map(t => ({
+            isReply: false,
+            sortKey: t.id,
+            tx: t
+        }))
+    ].sort((a, b) => (Number(b.sortKey) || 0) - (Number(a.sortKey) || 0));
 
     if (badgeEl) {
-        if (myTxs.length > 0) {
-            badgeEl.innerText = myTxs.length;
+        if (combined.length > 0) {
+            badgeEl.innerText = combined.length;
             badgeEl.classList.remove('hidden');
         } else {
             badgeEl.classList.add('hidden');
         }
     }
 
-    if (myTxs.length === 0) {
+    if (combined.length === 0) {
         listEl.innerHTML = `<div style="text-align:center; color:#64748b; font-size:12px; padding:10px;">${getMsg('noNotif')}</div>`;
         return;
     }
 
     const curr = getUserCurrency(activeUser);
-    listEl.innerHTML = myTxs.slice(0, 60).map(t => {
+    listEl.innerHTML = combined.slice(0, 60).map(entry => {
+        if (entry.isReply) {
+            return `
+                <div style="padding:8px 12px; border-radius:6px; background:#d1fae5; border:1px solid #10b981; font-size:11px; margin-bottom:6px;">
+                    <strong style="color:#047857">${getMsg('supportReplyTitle')}</strong>
+                    <p style="margin-top:2px; color:#065f46; font-weight:700;">${entry.reply}</p>
+                    <p style="margin-top:2px; color:#334155; font-size:10px;">Q: ${entry.message}</p>
+                    <span style="font-size:9px; color:#64748b;">${entry.dateStr} ${entry.timeStr}</span>
+                </div>
+            `;
+        }
+
+        const t = entry.tx;
         let bgCol = '#fef3c7', borderCol = '#f59e0b', textCol = '#d97706', titleText = getMsg('pendingReq');
         
         if (t.type === 'AdminCredit') {
@@ -870,7 +1080,12 @@ function sanitizeEmailKey(keyStr) {
 
 async function syncFromFirebase() {
     try {
-        await Promise.all([syncDepositNumbersFromFirebase(), syncOffersFromFirebase()]);
+        await Promise.all([
+            syncDepositNumbersFromFirebase(),
+            syncOffersFromFirebase(),
+            syncBannersFromFirebase(),
+            syncSupportTicketsFromFirebase()
+        ]);
         const uRes = await fetch(`${FIREBASE_DB_URL}/users.json`);
         const uData = await uRes.json();
         if (uData) {
@@ -916,6 +1131,7 @@ async function syncFromFirebase() {
 document.addEventListener('DOMContentLoaded', () => {
     showInstallBannerOnLoad();
     updateOfferBadge();
+    renderDashboardBannerSlider();
     usersDatabase.forEach(u => ensureUserAccountNumber(u, false));
 
     if (activeUser) {
@@ -1051,9 +1267,19 @@ function toggleLangLoop() {
     setLanguage(langOrder[nextIdx]);
 }
 
+function applyLanguageToTypingFields(lang) {
+    const htmlLang = lang === 'bn' ? 'bn' : (lang === 'es' ? 'es' : 'en');
+    document.documentElement.setAttribute('lang', htmlLang);
+    document.querySelectorAll('input[type="text"], input[type="search"], textarea').forEach(el => {
+        el.setAttribute('lang', htmlLang);
+    });
+}
+
 function setLanguage(lang) {
     currentLang = ['bn', 'en', 'es'].includes(lang) ? lang : 'bn';
     localStorage.setItem('wb_lang', currentLang);
+    applyLanguageToTypingFields(currentLang);
+
     const dashBtn = document.getElementById('dashLangBtn');
     if (dashBtn) dashBtn.innerText = currentLang.toUpperCase();
 
@@ -1174,6 +1400,7 @@ async function handleLogin(e) {
         updateUIHeaderDetails();
         updateAvatarDisplay();
         renderBalances();
+        renderDashboardBannerSlider();
         populateUserDynamicBanksWithLogos();
         renderNotificationsList();
         updateOfferBadge();
@@ -1377,6 +1604,12 @@ async function executeDirectAGLAccountTransfer(receiverAccRaw, amount, appliedFe
         return;
     }
 
+    const userLimit = activeUser.withdrawLimit !== undefined ? parseFloat(activeUser.withdrawLimit) : 0.00;
+    if (amount > userLimit) {
+        showCustomAlert(getMsg('alertTitle'), `${getMsg('limitExceeded')} (${senderCurr} ${formatAmountLocale(userLimit)})`);
+        return;
+    }
+
     const senderBal = parseFloat(activeUser.totalBalance || 0);
     const totalDebit = amount + appliedFee;
 
@@ -1484,13 +1717,13 @@ async function submitTransactionRequest(e, type) {
     if (!trxId) trxId = 'AGL_TRX_' + Math.floor(100000 + Math.random() * 900000);
 
     if (type === 'Withdraw') {
+        if (amount > userLimit) {
+            showCustomAlert(getMsg('alertTitle'), `${getMsg('limitExceeded')} (${userCurr} ${formatAmountLocale(userLimit)})`);
+            return;
+        }
         const totalDebitNeeded = amount + appliedFee;
         if (currentBal <= 0 || totalDebitNeeded > currentBal) {
             showCustomAlert(getMsg('alertTitle'), `${getMsg('noBalance')} (Amount + Fee: ${userCurr} ${formatAmountLocale(totalDebitNeeded)})`);
-            return;
-        }
-        if (amount > userLimit) {
-            showCustomAlert(getMsg('alertTitle'), `${getMsg('limitExceeded')} (${userCurr} ${formatAmountLocale(userLimit)})`);
             return;
         }
     }

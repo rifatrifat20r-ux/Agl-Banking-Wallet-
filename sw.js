@@ -1,4 +1,4 @@
-const CACHE_NAME = 'aurex-global-pwa-v7';
+const CACHE_NAME = 'aurex-global-pwa-v8';
 const ASSETS = [
     './',
     './index.html',

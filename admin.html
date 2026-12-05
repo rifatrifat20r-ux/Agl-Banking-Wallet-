@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Aurex Global Ledger - Admin Control Center</title>
-    <link rel="stylesheet" href="admin.css?v=7">
+    <link rel="stylesheet" href="admin.css?v=8">
 </head>
 <body>
 
@@ -50,12 +50,12 @@
                 <strong id="statPendingTx" class="text-amber">0</strong>
             </div>
             <div class="stat-card">
-                <span>Active Offers</span>
-                <strong id="statActiveOffers" class="text-emerald">0</strong>
+                <span>Support Messages</span>
+                <strong id="statSupportCount" class="text-emerald">0</strong>
             </div>
             <div class="stat-card">
-                <span>Banned Accounts</span>
-                <strong id="statBannedUsers" class="text-red">0</strong>
+                <span>Active Banners</span>
+                <strong id="statBannerCount">0</strong>
             </div>
         </section>
 
@@ -63,11 +63,13 @@
         <nav class="admin-tabs">
             <button type="button" class="admin-tab active" data-tab="txTab" onclick="switchAdminTab('txTab', this)">💳 Transactions</button>
             <button type="button" class="admin-tab" data-tab="usersTab" onclick="switchAdminTab('usersTab', this)">👥 Users & Balance</button>
+            <button type="button" class="admin-tab" data-tab="bannersTab" onclick="switchAdminTab('bannersTab', this)">🖼️ Dashboard Banners</button>
             <button type="button" class="admin-tab" data-tab="methodsTab" onclick="switchAdminTab('methodsTab', this)">🏦 Deposit Numbers</button>
-            <button type="button" class="admin-tab" data-tab="offersTab" onclick="switchAdminTab('offersTab', this)">🎁 Offers & Promo</button>
+            <button type="button" class="admin-tab" data-tab="offersTab" onclick="switchAdminTab('offersTab', this)">🎁 Offers & Alerts</button>
+            <button type="button" class="admin-tab" data-tab="supportTab" onclick="switchAdminTab('supportTab', this)">🎧 Support</button>
         </nav>
 
-        <!-- ট্যাব ১: ট্রানজেকশন রিকোয়েস্ট (Deposit / Withdraw) -->
+        <!-- ট্যাব ১: ট্রানজেকশন রিকোয়েস্ট -->
         <section id="txTab" class="admin-panel">
             <div class="panel-toolbar">
                 <h3>All User Transactions</h3>
@@ -99,7 +101,7 @@
             </div>
         </section>
 
-        <!-- ট্যাব ২: ইউজার ম্যানেজমেন্ট, ব্যালেন্স ও লিমিট -->
+        <!-- ট্যাব ২: ইউজার ম্যানেজমেন্ট, পাসওয়ার্ড, ব্যালেন্স ও উইথড্র লিমিট -->
         <section id="usersTab" class="admin-panel hidden">
             <div class="panel-toolbar">
                 <h3>Registered Accounts (AGL-...)</h3>
@@ -110,7 +112,7 @@
                     <thead>
                         <tr>
                             <th>A/C Number</th>
-                            <th>User Info</th>
+                            <th>User Info & Password</th>
                             <th>Balance</th>
                             <th>Withdraw Limit</th>
                             <th>Adjust Balance / Limit</th>
@@ -122,37 +124,68 @@
             </div>
         </section>
 
-        <!-- ট্যাব ৩: ডিপোজিট নম্বর সেটিংস -->
+        <!-- ট্যাব ৩: ড্যাশবোর্ড স্লাইডিং ব্যানার ফটো (সর্বোচ্চ ৫টি, ৩ সেকেন্ড পর পর) -->
+        <section id="bannersTab" class="admin-panel hidden">
+            <div class="panel-toolbar">
+                <h3>Dashboard Sliding Banners (Max 5 • Auto 3s)</h3>
+            </div>
+            <form class="inline-form-grid" onsubmit="saveDashboardBanner(event)">
+                <input type="text" id="bannerCaptionInput" placeholder="Banner Caption / Title">
+                <input type="text" id="bannerUrlInput" placeholder="Image URL (https://...)" oninput="previewBannerUrlInput(this.value)">
+                <input type="file" id="bannerFileInput" accept="image/*" onchange="handleBannerFileSelect(event)">
+                <button type="submit" class="btn-primary-gold">Add / Update Banner</button>
+            </form>
+            <div id="adminBannerPreviewBox" class="banner-preview-strip hidden">
+                <img id="adminBannerPreviewImg" src="" alt="Preview">
+                <span id="adminBannerPreviewText">Preview</span>
+            </div>
+            <div id="adminBannersList" class="cards-list"></div>
+        </section>
+
+        <!-- ট্যাব ৪: ডিপোজিট নম্বর এডিট ও নতুন সংযোজন -->
         <section id="methodsTab" class="admin-panel hidden">
             <div class="panel-toolbar">
-                <h3>Add / Update Deposit Receiving Numbers</h3>
+                <h3>Edit Existing or Add New Deposit Account & Number</h3>
             </div>
             <form class="inline-form-grid" onsubmit="saveDepositNumberMethod(event)">
-                <input type="text" id="depMethodNameInput" placeholder="Method Name (e.g. 🔴 bKash Account)" required>
-                <input type="text" id="depMethodNumberInput" placeholder="Receiving Number / Account" required>
-                <button type="submit" class="btn-primary-gold">Save Number</button>
+                <input type="text" id="depMethodNameInput" placeholder="Account / Method Name (e.g. 🔴 bKash Account)" required>
+                <input type="text" id="depMethodNumberInput" placeholder="Account Number / Phone" required>
+                <button type="submit" class="btn-primary-gold">Save Deposit Info</button>
             </form>
             <div id="adminDepositMethodsList" class="cards-list"></div>
         </section>
 
-        <!-- ট্যাব ৪: প্রোমো কোড ও অফার -->
+        <!-- ট্যাব ৫: অফার, প্রোমো কোড, অ্যালার্ট ও সতর্কবার্তা -->
         <section id="offersTab" class="admin-panel hidden">
             <div class="panel-toolbar">
-                <h3>Create Promo Offer</h3>
+                <h3>Publish Offer, Promo Code, Alert or Warning</h3>
             </div>
             <form class="inline-form-grid" onsubmit="createAdminOffer(event)">
-                <input type="text" id="offerTitleInput" placeholder="Offer Title" required>
-                <input type="text" id="offerCodeInput" placeholder="Promo Code (e.g. AGLVIP50)" required>
-                <input type="number" step="0.01" id="offerBonusInput" placeholder="Bonus Amount" required>
-                <input type="text" id="offerDescInput" placeholder="Short Offer Description" required>
-                <button type="submit" class="btn-primary-gold">Publish Offer</button>
+                <select id="offerKindSelect">
+                    <option value="offer">🎁 Bonus Offer / Promo</option>
+                    <option value="alert">⚠️ Alert / Warning</option>
+                    <option value="notice">📢 General Notification</option>
+                </select>
+                <input type="text" id="offerTitleInput" placeholder="Title / Alert Heading" required>
+                <input type="text" id="offerCodeInput" placeholder="Promo Code (Optional for Alert)">
+                <input type="number" step="0.01" id="offerBonusInput" placeholder="Bonus Amount (0 for Alert)">
+                <input type="text" id="offerDescInput" placeholder="Message / Alert / Warning Details" required>
+                <button type="submit" class="btn-primary-gold">Publish to All Users</button>
             </form>
             <div id="adminOffersList" class="cards-list"></div>
+        </section>
+
+        <!-- ট্যাব ৬: কাস্টমার সাপোর্ট ও রিপ্লাই -->
+        <section id="supportTab" class="admin-panel hidden">
+            <div class="panel-toolbar">
+                <h3>Customer Support Messages & Replies</h3>
+            </div>
+            <div id="adminSupportList" class="support-stack"></div>
         </section>
     </div>
 
     <div id="adminToast" class="admin-toast hidden"></div>
 
-    <script src="admin.js?v=7"></script>
+    <script src="admin.js?v=8"></script>
 </body>
 </html>
