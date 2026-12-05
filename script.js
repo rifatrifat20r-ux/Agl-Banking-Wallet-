@@ -89,6 +89,27 @@ function isTxBelongingToUser(tx, user) {
     return false;
 }
 
+function validateOperationAgainstLimit(amount, operationLabel) {
+    const numAmt = parseFloat(amount);
+    const limitVal = activeUser && activeUser.withdrawLimit !== undefined ? parseFloat(activeUser.withdrawLimit) : 0.00;
+    const curr = getUserCurrency(activeUser);
+
+    if (isNaN(numAmt) || numAmt <= 0) {
+        showCustomAlert(getMsg('alertTitle'), getMsg('invalidAmount'));
+        return false;
+    }
+
+    if (limitVal <= 0 || numAmt > limitVal) {
+        showCustomAlert(
+            getMsg('alertTitle'),
+            `${getMsg('limitExceeded')} (${operationLabel} Limit: ${curr} ${formatAmountLocale(limitVal)})`
+        );
+        return false;
+    }
+
+    return true;
+}
+
 function isRunningStandaloneApp() {
     return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
 }
@@ -257,7 +278,8 @@ const i18nMessages = {
         topUpUnavailable: "মোবাইল টপ আপ অপশনটি এখনো চালু হয়নি!",
         wrongPass: "সঠিক পাসওয়ার্ড দিন!",
         noBalance: "আপনার পর্যাপ্ত পরিমাণ ব্যালেন্স নাই!",
-        limitExceeded: "আপনার উইথড্র / ট্রান্সফার লিমিট অতিক্রম করেছে! নির্ধারিত লিমিটের বেশি উইথড্র করা যাবে না।",
+        invalidAmount: "সঠিক পরিমাণ টাকা লিখুন!",
+        limitExceeded: "আপনার নির্ধারিত লিমিট অতিক্রম করেছে! এই লিমিটের বাইরে ডিপোজিট, উইথড্র বা ট্রান্সফার করা যাবে না।",
         reqSubmitted: "আপনার রিকোয়েস্ট সফলভাবে জমা হয়েছে।",
         supportSent: "আপনার সাপোর্ট মেসেজটি পাঠানো হয়েছে। অ্যাডমিন রিপ্লাই দিলে নোটিফিকেশনে পাবেন।",
         profileUpdated: "প্রোফাইল আপডেট হয়েছে!",
@@ -295,7 +317,8 @@ const i18nMessages = {
         topUpUnavailable: "Mobile Top Up service is not active yet!",
         wrongPass: "Please enter the correct password!",
         noBalance: "Insufficient balance!",
-        limitExceeded: "Amount exceeds your withdraw / transfer limit! You cannot withdraw above your set limit.",
+        invalidAmount: "Please enter a valid amount!",
+        limitExceeded: "Amount exceeds your assigned limit! Deposit, Withdraw, or Transfer above your set limit is blocked.",
         reqSubmitted: "Your request has been submitted successfully.",
         supportSent: "Your support message has been sent. You will receive the reply in Notifications.",
         profileUpdated: "Profile updated successfully!",
@@ -333,7 +356,8 @@ const i18nMessages = {
         topUpUnavailable: "¡La recarga móvil aún no está disponible!",
         wrongPass: "¡Ingrese la contraseña correcta!",
         noBalance: "¡Saldo insuficiente!",
-        limitExceeded: "¡El monto excede su límite de retiro! No puede retirar más del límite establecido.",
+        invalidAmount: "¡Ingrese un monto válido!",
+        limitExceeded: "¡El monto excede su límite asignado! No se puede depositar, retirar ni transferir por encima del límite.",
         reqSubmitted: "Su solicitud se envió correctamente.",
         supportSent: "Su mensaje de soporte fue enviado. Recibirá la respuesta en Notificaciones.",
         profileUpdated: "¡Perfil actualizado con éxito!",
@@ -1150,11 +1174,13 @@ async function syncFromFirebase() {
                     merged.push(uObj);
                 } else {
                     const prev = merged[existingIdx];
+                    const newer = (Number(uObj.updatedAt) || 0) >= (Number(prev.updatedAt) || 0) ? uObj : prev;
+                    const older = newer === uObj ? prev : uObj;
                     merged[existingIdx] = {
-                        ...prev,
-                        ...uObj,
-                        totalBalance: parseFloat(uObj.totalBalance !== undefined ? uObj.totalBalance : (prev.totalBalance || 0)),
-                        withdrawLimit: parseFloat(uObj.withdrawLimit !== undefined ? uObj.withdrawLimit : (prev.withdrawLimit || 0))
+                        ...older,
+                        ...newer,
+                        totalBalance: parseFloat(newer.totalBalance !== undefined ? newer.totalBalance : (older.totalBalance || 0)),
+                        withdrawLimit: parseFloat(newer.withdrawLimit !== undefined ? newer.withdrawLimit : (older.withdrawLimit || 0))
                     };
                 }
             }
@@ -1164,16 +1190,28 @@ async function syncFromFirebase() {
             if (activeUser) {
                 const refreshedUser = usersDatabase.find(u => isSameUserIdentity(u, activeUser));
                 if (refreshedUser) {
+                    const prevBal = parseFloat(activeUser.totalBalance || 0);
+                    const nextBal = parseFloat(refreshedUser.totalBalance !== undefined ? refreshedUser.totalBalance : prevBal);
+                    const balChanged = Math.abs(nextBal - prevBal) > 0.0001;
+
                     activeUser = {
                         ...activeUser,
                         ...refreshedUser,
-                        totalBalance: parseFloat(refreshedUser.totalBalance !== undefined ? refreshedUser.totalBalance : (activeUser.totalBalance || 0)),
+                        totalBalance: nextBal,
                         withdrawLimit: parseFloat(refreshedUser.withdrawLimit !== undefined ? refreshedUser.withdrawLimit : (activeUser.withdrawLimit || 0))
                     };
                     ensureUserAccountNumber(activeUser, false);
                     localStorage.setItem('wb_active_session', JSON.stringify(activeUser));
                     updateUIHeaderDetails();
                     populateUserDynamicBanksWithLogos();
+                    if (balChanged) {
+                        balanceVisibleNow = true;
+                        if (balanceHideTimer) clearTimeout(balanceHideTimer);
+                        balanceHideTimer = setTimeout(() => {
+                            balanceVisibleNow = false;
+                            renderBalances();
+                        }, 4500);
+                    }
                     renderBalances();
                 }
             }
@@ -1259,7 +1297,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (activeUser) {
             syncFromFirebase();
         }
-    }, 6000);
+    }, 3000);
 });
 
 function openAddMoneyModal() { 
@@ -1267,6 +1305,7 @@ function openAddMoneyModal() {
     if (modal) {
         modal.classList.toggle('hidden');
         if (!modal.classList.contains('hidden')) {
+            syncFromFirebase();
             document.getElementById('adminNumberBox')?.classList.add('hidden');
             document.getElementById('addMoneyForm')?.reset();
             populateUserDynamicBanksWithLogos();
@@ -1309,12 +1348,13 @@ function updateAvatarDisplay() {
 
 async function saveUserToFirebase(user) {
     try {
-        const key = sanitizeEmailKey(user.phone || user.accountNumber);
+        const payload = { ...user, updatedAt: Date.now() };
+        const key = sanitizeEmailKey(payload.phone || payload.accountNumber);
         if (!key) return;
         await fetch(`${FIREBASE_DB_URL}/users/${key}.json`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(user)
+            body: JSON.stringify(payload)
         });
     } catch (err) {}
 }
@@ -1455,7 +1495,8 @@ async function handleSignUp(e) {
         totalBalance: 0.00, 
         withdrawLimit: 0.00,
         redeemedCodes: [],
-        balances: { ...defaultBalances }
+        balances: { ...defaultBalances },
+        updatedAt: Date.now()
     };
 
     usersDatabase.push(newUser);
@@ -1707,6 +1748,8 @@ async function handleCardBankSubmit(e) {
 }
 
 async function executeDirectAGLAccountTransfer(receiverAccRaw, amount, appliedFee, senderCurr) {
+    if (!validateOperationAgainstLimit(amount, 'Transfer')) return;
+
     const targetAcc = receiverAccRaw.trim().toUpperCase().replace(/^WB-/, ACCOUNT_PREFIX);
     usersDatabase.forEach(u => ensureUserAccountNumber(u, false));
 
@@ -1721,12 +1764,6 @@ async function executeDirectAGLAccountTransfer(receiverAccRaw, amount, appliedFe
     const receiverUser = ensureUserAccountNumber(usersDatabase[receiverIdx], false);
     if (isSameUserIdentity(receiverUser, activeUser)) {
         showCustomAlert(getMsg('alertTitle'), getMsg('selfTransferErr'));
-        return;
-    }
-
-    const userLimit = activeUser.withdrawLimit !== undefined ? parseFloat(activeUser.withdrawLimit) : 0.00;
-    if (amount > userLimit) {
-        showCustomAlert(getMsg('alertTitle'), `${getMsg('limitExceeded')} (${senderCurr} ${formatAmountLocale(userLimit)})`);
         return;
     }
 
@@ -1825,13 +1862,19 @@ async function submitTransactionRequest(e, type) {
         return;
     }
 
-    ensureUserAccountNumber(activeUser, true);
+    ensureUserAccountNumber(activeUser, false);
     const currentBal = activeUser.totalBalance !== undefined ? parseFloat(activeUser.totalBalance) : 0.00;
-    const userLimit = activeUser.withdrawLimit !== undefined ? parseFloat(activeUser.withdrawLimit) : 0.00;
     const userCurr = getUserCurrency(activeUser);
     const appliedFee = TRANSACTION_FEES[type] || 0.00;
 
-    if (type === 'Withdraw' && (method === AGL_DIRECT_TRANSFER_METHOD || /^(AGL-|WB-)/i.test(phone))) {
+    const isDirectTransfer = type === 'Withdraw' && (method === AGL_DIRECT_TRANSFER_METHOD || /^(AGL-|WB-)/i.test(phone));
+    const opLabel = type === 'Deposit' ? 'Deposit' : (isDirectTransfer ? 'Transfer' : 'Withdraw');
+
+    if (!validateOperationAgainstLimit(amount, opLabel)) {
+        return;
+    }
+
+    if (isDirectTransfer) {
         await executeDirectAGLAccountTransfer(phone, amount, appliedFee, userCurr);
         form.reset();
         return;
@@ -1840,10 +1883,6 @@ async function submitTransactionRequest(e, type) {
     if (!trxId) trxId = 'AGL_TRX_' + Math.floor(100000 + Math.random() * 900000);
 
     if (type === 'Withdraw') {
-        if (amount > userLimit) {
-            showCustomAlert(getMsg('alertTitle'), `${getMsg('limitExceeded')} (${userCurr} ${formatAmountLocale(userLimit)})`);
-            return;
-        }
         const totalDebitNeeded = amount + appliedFee;
         if (currentBal <= 0 || totalDebitNeeded > currentBal) {
             showCustomAlert(getMsg('alertTitle'), `${getMsg('noBalance')} (Amount + Fee: ${userCurr} ${formatAmountLocale(totalDebitNeeded)})`);

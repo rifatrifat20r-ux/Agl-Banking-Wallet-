@@ -100,8 +100,10 @@ function sendAdminTelegram(text) {
 
 async function persistAdminUserRecord(user, fbKeyHint = "") {
     const norm = normalizeUserAccount({ ...user });
+    norm.updatedAt = Date.now();
     const phoneKey = sanitizeKey(norm.phone);
-    const keysToWrite = Array.from(new Set([fbKeyHint, phoneKey].filter(Boolean)));
+    const accKey = sanitizeKey(norm.accountNumber);
+    const keysToWrite = Array.from(new Set([fbKeyHint, phoneKey, accKey].filter(Boolean)));
 
     for (const k of keysToWrite) {
         await fetch(`${ADMIN_FIREBASE_URL}/users/${k}.json`, {
@@ -177,12 +179,14 @@ async function fullAdminSync() {
                     parsedUsers.push(uObj);
                 } else {
                     const prev = parsedUsers[existingIdx];
+                    const newer = (Number(uObj.updatedAt) || 0) >= (Number(prev.updatedAt) || 0) ? uObj : prev;
+                    const older = newer === uObj ? prev : uObj;
                     parsedUsers[existingIdx] = {
-                        ...prev,
-                        ...uObj,
-                        totalBalance: parseFloat(uObj.totalBalance !== undefined ? uObj.totalBalance : (prev.totalBalance || 0)),
-                        withdrawLimit: parseFloat(uObj.withdrawLimit !== undefined ? uObj.withdrawLimit : (prev.withdrawLimit || 0)),
-                        _fbKey: uObj._fbKey || prev._fbKey
+                        ...older,
+                        ...newer,
+                        totalBalance: parseFloat(newer.totalBalance !== undefined ? newer.totalBalance : (older.totalBalance || 0)),
+                        withdrawLimit: parseFloat(newer.withdrawLimit !== undefined ? newer.withdrawLimit : (older.withdrawLimit || 0)),
+                        _fbKey: newer._fbKey || older._fbKey
                     };
                 }
             }
@@ -309,6 +313,11 @@ async function decideTransaction(txId, decision) {
     const fee = parseFloat(tx.fee || 0);
 
     if (decision === 'Approved' && user) {
+        const limitVal = parseFloat(user.withdrawLimit || 0);
+        if (limitVal <= 0 || amt > limitVal) {
+            showAdminToast(`Amount exceeds user's limit (${user.currency || '৳'} ${fmtAmt(limitVal)}).`);
+            return;
+        }
         let bal = parseFloat(user.totalBalance || 0);
         if (tx.type === 'Deposit') {
             bal = Math.max(0, bal + amt - fee);
@@ -456,8 +465,8 @@ async function updateUserLimit(encodedPhone, safeId) {
     user.withdrawLimit = lim;
     await persistAdminUserRecord(user, user._fbKey);
 
-    sendAdminTelegram(`🔒 <b>${ADMIN_BRAND_SHORT} Withdraw Limit Updated:</b> ${user.name} (<code>${user.accountNumber}</code>) — Limit: ${user.currency || '৳'}${fmtAmt(lim)}`);
-    showAdminToast(`Withdraw limit set to ${user.currency || '৳'} ${fmtAmt(lim)}`);
+    sendAdminTelegram(`🔒 <b>${ADMIN_BRAND_SHORT} Transaction Limit Updated:</b> ${user.name} (<code>${user.accountNumber}</code>) — Limit: ${user.currency || '৳'}${fmtAmt(lim)}`);
+    showAdminToast(`Transaction limit set to ${user.currency || '৳'} ${fmtAmt(lim)}`);
     fullAdminSync();
 }
 
