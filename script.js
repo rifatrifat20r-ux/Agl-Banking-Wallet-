@@ -40,12 +40,14 @@ let deferredInstallPrompt = null;
 let inboxSearchTimer = null;
 let bannerSlideTimer = null;
 let activeBannerIndex = 0;
+let realtimeStreamSource = null;
+let realtimeDebounceTimer = null;
 
 function debouncedRenderInbox() {
     if (inboxSearchTimer) clearTimeout(inboxSearchTimer);
     inboxSearchTimer = setTimeout(() => {
         renderUserInboxHistory();
-    }, 120);
+    }, 80);
 }
 
 function normalizePhoneDigits(p) {
@@ -108,6 +110,32 @@ function validateOperationAgainstLimit(amount, operationLabel) {
     }
 
     return true;
+}
+
+function connectInstantRealtimeListener() {
+    if (typeof EventSource === "undefined") return;
+    if (realtimeStreamSource) {
+        try { realtimeStreamSource.close(); } catch (e) {}
+        realtimeStreamSource = null;
+    }
+
+    try {
+        const base = FIREBASE_DB_URL.replace(/\/+$/, "");
+        realtimeStreamSource = new EventSource(`${base}/.json`);
+
+        const triggerImmediateSync = () => {
+            if (realtimeDebounceTimer) clearTimeout(realtimeDebounceTimer);
+            realtimeDebounceTimer = setTimeout(() => {
+                syncFromFirebase();
+            }, 120);
+        };
+
+        realtimeStreamSource.addEventListener("put", triggerImmediateSync);
+        realtimeStreamSource.addEventListener("patch", triggerImmediateSync);
+        realtimeStreamSource.onerror = () => {
+            // EventSource automatically reconnects; keep background poll active too
+        };
+    } catch (e) {}
 }
 
 function isRunningStandaloneApp() {
@@ -224,7 +252,7 @@ function hideSplashScreen() {
 
 if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js?v=9').then((reg) => {
+        navigator.serviceWorker.register('./sw.js?v=10').then((reg) => {
             reg.update().catch(() => {});
         }).catch(() => {});
     });
@@ -567,7 +595,7 @@ function startBannerAutoSlide(totalCount) {
 
 async function syncBannersFromFirebase() {
     try {
-        const res = await fetch(`${FIREBASE_DB_URL}/dashboardBanners.json`);
+        const res = await fetch(`${FIREBASE_DB_URL}/dashboardBanners.json?t=${Date.now()}`, { cache: "no-store" });
         const data = await res.json();
         if (data) {
             const arr = Object.values(data).filter(item => item && item.image).slice(0, 5);
@@ -584,7 +612,7 @@ async function syncBannersFromFirebase() {
 
 async function syncSupportTicketsFromFirebase() {
     try {
-        const res = await fetch(`${FIREBASE_DB_URL}/supportTickets.json`);
+        const res = await fetch(`${FIREBASE_DB_URL}/supportTickets.json?t=${Date.now()}`, { cache: "no-store" });
         const data = await res.json();
         if (data) {
             supportTicketsList = Object.values(data).reverse().map(t => ({
@@ -641,7 +669,7 @@ function showAdminDepositNumber(selectEl) {
 
 async function syncDepositNumbersFromFirebase() {
     try {
-        const res = await fetch(`${FIREBASE_DB_URL}/depositNumbers.json`);
+        const res = await fetch(`${FIREBASE_DB_URL}/depositNumbers.json?t=${Date.now()}`, { cache: "no-store" });
         const data = await res.json();
         if (data) {
             const cleaned = {};
@@ -656,7 +684,7 @@ async function syncDepositNumbersFromFirebase() {
 
 async function syncOffersFromFirebase() {
     try {
-        const res = await fetch(`${FIREBASE_DB_URL}/offers.json`);
+        const res = await fetch(`${FIREBASE_DB_URL}/offers.json?t=${Date.now()}`, { cache: "no-store" });
         const data = await res.json();
         if (data) {
             globalOffers = Object.values(data).reverse().map(o => ({
@@ -667,6 +695,9 @@ async function syncOffersFromFirebase() {
             localStorage.setItem('wb_global_offers', JSON.stringify(globalOffers));
         }
         updateOfferBadge();
+        if (!document.getElementById('offersModal')?.classList.contains('hidden')) {
+            renderUserOffersList();
+        }
     } catch (err) {}
 }
 
@@ -1162,7 +1193,8 @@ async function syncFromFirebase() {
             syncSupportTicketsFromFirebase()
         ]);
 
-        const uRes = await fetch(`${FIREBASE_DB_URL}/users.json`);
+        const ts = Date.now();
+        const uRes = await fetch(`${FIREBASE_DB_URL}/users.json?t=${ts}`, { cache: "no-store" });
         const uData = await uRes.json();
         if (uData && typeof uData === 'object') {
             const merged = [];
@@ -1210,21 +1242,25 @@ async function syncFromFirebase() {
                         balanceHideTimer = setTimeout(() => {
                             balanceVisibleNow = false;
                             renderBalances();
-                        }, 4500);
+                        }, 5000);
                     }
                     renderBalances();
                 }
             }
         }
 
-        const bRes = await fetch(`${FIREBASE_DB_URL}/bannedEmails.json`);
+        const bRes = await fetch(`${FIREBASE_DB_URL}/bannedEmails.json?t=${ts}`, { cache: "no-store" });
         const bData = await bRes.json();
         if (bData) {
             bannedEmails = Object.values(bData);
             localStorage.setItem('wb_banned', JSON.stringify(bannedEmails));
+            if (activeUser && bannedEmails.some(bp => normalizePhoneDigits(bp) === normalizePhoneDigits(activeUser.phone) || bp === activeUser.phone)) {
+                logout();
+                return;
+            }
         }
 
-        const tRes = await fetch(`${FIREBASE_DB_URL}/transactions.json`);
+        const tRes = await fetch(`${FIREBASE_DB_URL}/transactions.json?t=${ts}`, { cache: "no-store" });
         const tData = await tRes.json();
         if (tData && typeof tData === 'object') {
             const txList = Object.values(tData)
@@ -1285,6 +1321,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
     setLanguage(currentLang);
+    connectInstantRealtimeListener();
 
     requestAnimationFrame(() => {
         setTimeout(() => {
@@ -1297,7 +1334,20 @@ document.addEventListener('DOMContentLoaded', () => {
         if (activeUser) {
             syncFromFirebase();
         }
-    }, 3000);
+    }, 1500);
+});
+
+window.addEventListener('focus', () => {
+    if (activeUser) {
+        syncFromFirebase();
+    }
+});
+
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && activeUser) {
+        connectInstantRealtimeListener();
+        syncFromFirebase();
+    }
 });
 
 function openAddMoneyModal() { 
@@ -1549,6 +1599,7 @@ async function handleLogin(e) {
         renderBalances();
         renderDashboardBannerSlider();
         populateUserDynamicBanksWithLogos();
+        connectInstantRealtimeListener();
         await syncFromFirebase();
         renderNotificationsList();
         updateOfferBadge();
@@ -1590,7 +1641,7 @@ async function toggleBalanceVisibility() {
     balanceHideTimer = setTimeout(() => {
         balanceVisibleNow = false;
         renderBalances();
-    }, 4500);
+    }, 5000);
 }
 
 function logout() {

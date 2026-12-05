@@ -6,7 +6,7 @@ const ADMIN_BRAND_FULL = "AUREX GLOBAL LEDGER";
 const ADMIN_BRAND_SHORT = "AGL";
 const ADMIN_ACC_PREFIX = "AGL-";
 
-const ADMIN_ACCESS_USER = "admin@2026";
+const ADMIN_ACCESS_USER = "admin";
 const ADMIN_ACCESS_PASS = "agl@2026";
 
 let adminUsers = [];
@@ -149,24 +149,25 @@ function switchAdminTab(tabId, btnEl) {
 
 function debouncedRenderTx() {
     if (txFilterTimer) clearTimeout(txFilterTimer);
-    txFilterTimer = setTimeout(renderAdminTransactions, 120);
+    txFilterTimer = setTimeout(renderAdminTransactions, 100);
 }
 
 function debouncedRenderUsers() {
     if (userFilterTimer) clearTimeout(userFilterTimer);
-    userFilterTimer = setTimeout(renderAdminUsers, 120);
+    userFilterTimer = setTimeout(renderAdminUsers, 100);
 }
 
 async function fullAdminSync() {
     try {
+        const ts = Date.now();
         const [uRes, tRes, bRes, dRes, oRes, bnRes, sRes] = await Promise.all([
-            fetch(`${ADMIN_FIREBASE_URL}/users.json`).then(r => r.json()),
-            fetch(`${ADMIN_FIREBASE_URL}/transactions.json`).then(r => r.json()),
-            fetch(`${ADMIN_FIREBASE_URL}/bannedEmails.json`).then(r => r.json()),
-            fetch(`${ADMIN_FIREBASE_URL}/depositNumbers.json`).then(r => r.json()),
-            fetch(`${ADMIN_FIREBASE_URL}/offers.json`).then(r => r.json()),
-            fetch(`${ADMIN_FIREBASE_URL}/dashboardBanners.json`).then(r => r.json()),
-            fetch(`${ADMIN_FIREBASE_URL}/supportTickets.json`).then(r => r.json())
+            fetch(`${ADMIN_FIREBASE_URL}/users.json?t=${ts}`, { cache: "no-store" }).then(r => r.json()),
+            fetch(`${ADMIN_FIREBASE_URL}/transactions.json?t=${ts}`, { cache: "no-store" }).then(r => r.json()),
+            fetch(`${ADMIN_FIREBASE_URL}/bannedEmails.json?t=${ts}`, { cache: "no-store" }).then(r => r.json()),
+            fetch(`${ADMIN_FIREBASE_URL}/depositNumbers.json?t=${ts}`, { cache: "no-store" }).then(r => r.json()),
+            fetch(`${ADMIN_FIREBASE_URL}/offers.json?t=${ts}`, { cache: "no-store" }).then(r => r.json()),
+            fetch(`${ADMIN_FIREBASE_URL}/dashboardBanners.json?t=${ts}`, { cache: "no-store" }).then(r => r.json()),
+            fetch(`${ADMIN_FIREBASE_URL}/supportTickets.json?t=${ts}`, { cache: "no-store" }).then(r => r.json())
         ]);
 
         const parsedUsers = [];
