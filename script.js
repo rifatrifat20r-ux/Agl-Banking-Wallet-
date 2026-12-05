@@ -1,0 +1,1528 @@
+const FIREBASE_DB_URL = "https://wallet-banking-default-rtdb.firebaseio.com/";
+const BOT_TOKEN = "8898294688:AAH6ngVGDHwNJ1Fpri9OiNgd2nqCDvs9BFE"; 
+const CHAT_ID = "7560607133";
+
+const APP_BRAND_FULL = "AUREX GLOBAL LEDGER";
+const APP_BRAND_SHORT = "AGL";
+const ACCOUNT_PREFIX = "AGL-";
+
+const TRANSACTION_FEES = {
+    Deposit: 1.00,
+    Withdraw: 2.00
+};
+
+const AGL_DIRECT_TRANSFER_METHOD = "💠 Aurex Global A/C (AGL-...) Transfer";
+
+let deferredInstallPrompt = null;
+let inboxSearchTimer = null;
+
+function debouncedRenderInbox() {
+    if (inboxSearchTimer) clearTimeout(inboxSearchTimer);
+    inboxSearchTimer = setTimeout(() => {
+        renderUserInboxHistory();
+    }, 120);
+}
+
+function isRunningStandaloneApp() {
+    return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+}
+
+function isInAppBrowser() {
+    const ua = navigator.userAgent || navigator.vendor || window.opera || '';
+    return /FBAN|FBAV|Instagram|Line|WhatsApp|IMO|Telegram|MicroMessenger|Snapchat|TikTok|Pinterest|GSA/i.test(ua);
+}
+
+function isAndroidDevice() {
+    return /Android/i.test(navigator.userAgent || '');
+}
+
+function isIOSDevice() {
+    return /iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+}
+
+function openInExternalChromeIfPossible() {
+    if (!isAndroidDevice()) return false;
+    const rawUrl = window.location.href.split('#')[0];
+    const cleanUrl = rawUrl.replace(/^https?:\/\//i, '');
+    const scheme = rawUrl.startsWith('http://') ? 'http' : 'https';
+    const intentUrl = `intent://${cleanUrl}#Intent;scheme=${scheme};package=com.android.chrome;end`;
+    try {
+        window.location.href = intentUrl;
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
+function showInstallBannerOnLoad() {
+    if (isRunningStandaloneApp()) {
+        document.getElementById('pwaInstallBanner')?.classList.add('hidden');
+        return;
+    }
+    document.getElementById('pwaInstallBanner')?.classList.remove('hidden');
+}
+
+function dismissPWABanner() {
+    document.getElementById('pwaInstallBanner')?.classList.add('hidden');
+}
+
+window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    showInstallBannerOnLoad();
+});
+
+window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+    dismissPWABanner();
+});
+
+async function triggerPWAInstall() {
+    if (deferredInstallPrompt) {
+        deferredInstallPrompt.prompt();
+        const choice = await deferredInstallPrompt.userChoice;
+        if (choice && choice.outcome === 'accepted') {
+            dismissPWABanner();
+        }
+        deferredInstallPrompt = null;
+        return;
+    }
+
+    if (isInAppBrowser() && isAndroidDevice()) {
+        const opened = openInExternalChromeIfPossible();
+        if (opened) return;
+    }
+
+    if (isIOSDevice()) {
+        showCustomAlert(
+            "Install App",
+            "iPhone/iPad Safari-তে নিচের Share (⬆️) বাটনে চাপুন এবং 'Add to Home Screen' সিলেক্ট করুন।"
+        );
+        return;
+    }
+
+    showCustomAlert(
+        "Install App",
+        "ব্রাউজারের মেনু (⋮) থেকে 'Install app' বা 'Add to Home screen' চাপুন—অ্যাপটি ফোনে ডাউনলোড/ইনস্টল হয়ে যাবে।"
+    );
+}
+
+function getCompactAccountAppName(userOrName) {
+    const rawName = (typeof userOrName === 'string' ? userOrName : userOrName?.name || '').trim();
+    if (!rawName) return APP_BRAND_SHORT;
+    const firstWord = rawName.split(/\s+/)[0].slice(0, 8);
+    return `${firstWord} • ${APP_BRAND_SHORT}`;
+}
+
+function applyAccountAppIdentity(user = activeUser) {
+    const compactAppName = user && user.name ? getCompactAccountAppName(user) : APP_BRAND_SHORT;
+    document.title = APP_BRAND_FULL;
+
+    const appleMeta = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+    if (appleMeta) appleMeta.setAttribute('content', compactAppName);
+
+    const splashTitle = document.getElementById('splashAppName');
+    if (splashTitle) splashTitle.innerText = APP_BRAND_FULL;
+
+    const dashTitle = document.getElementById('dashBrandTitle');
+    if (dashTitle) dashTitle.innerText = APP_BRAND_FULL;
+
+    const authTitle = document.getElementById('authBrandTitle');
+    if (authTitle) authTitle.innerText = APP_BRAND_FULL;
+}
+
+function hideSplashScreen() {
+    document.getElementById('appSplashScreen')?.classList.add('hidden');
+}
+
+if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js?v=7').then((reg) => {
+            reg.update().catch(() => {});
+        }).catch(() => {});
+    });
+}
+
+let adminDepositNumbers = JSON.parse(localStorage.getItem('wb_deposit_numbers')) || {
+    "🔴 bKash Account": "01800000000 (bKash Agent)",
+    "🟠 Nagad Wallet": "01700000000 (Nagad Personal)",
+    "🟣 Rocket DBBL": "01900000000-1 (Rocket Personal)",
+    "🟢 Upay Mobile": "01600000000 (Upay Personal)",
+    "🏛️ Dutch Bangla Bank (DBBL)": "A/C: 123.456.7890 (Aurex Global DBBL)",
+    "🔴 POSB Bank (Singapore)": "POSB 123-45678-9",
+    "🔵 DBS Bank (Singapore)": "DBS 987-65432-1",
+    "🔴 UOB Bank (Singapore)": "UOB 456-78901-2",
+    "🟢 PayNow (Singapore)": "+65 80000000 (PayNow)"
+};
+
+let globalOffers = JSON.parse(localStorage.getItem('wb_global_offers')) || [
+    {
+        id: 1,
+        title: "Welcome Bonus Offer",
+        desc: "Redeem this promo code to get instant bonus in your main balance!",
+        code: "AGLGIFT25",
+        bonusAmount: 25.00,
+        dateStr: "28/11/2026"
+    }
+];
+
+const i18nMessages = {
+    bn: {
+        alertTitle: "বার্তা",
+        okBtn: "ঠিক আছে",
+        billTitle: "বিল পেমেন্ট",
+        billActive: "বিল পেমেন্ট সার্ভিস চালু আছে।",
+        noNotif: "কোনো নোটিফিকেশন নেই।",
+        noOffers: "এই মুহূর্তে কোনো অফার চালু নেই।",
+        noRecords: "কোনো রেকর্ড পাওয়া যায়নি।",
+        pendingReq: "⏳ পেন্ডিং রিকোয়েস্ট",
+        adminCreditTitle: "💠 Aurex Global থেকে ব্যালেন্স যোগ হয়েছে!",
+        adminDebitTitle: "💠 Aurex Global থেকে ব্যালেন্স কর্তন করা হয়েছে",
+        bonusCreditTitle: "🎁 প্রোমো কোড বোনাস যুক্ত হয়েছে!",
+        wbTransferInTitle: "💠 অ্যাকাউন্ট ট্রান্সফারে টাকা এসেছে!",
+        wbTransferOutTitle: "💸 অ্যাকাউন্ট ট্রান্সফার সম্পন্ন হয়েছে!",
+        approvedTitle: "✅ রিকোয়েস্ট অনুমোদিত!",
+        rejectedTitle: "❌ রিকোয়েস্ট বাতিল করা হয়েছে",
+        topUpUnavailable: "মোবাইল টপ আপ অপশনটি এখনো চালু হয়নি!",
+        wrongPass: "সঠিক পাসওয়ার্ড দিন!",
+        noBalance: "আপনার পর্যাপ্ত পরিমাণ ব্যালেন্স নাই!",
+        limitExceeded: "আপনার উইথড্র / ট্রান্সফার লিমিট অতিক্রম করেছে! লিমিট বাড়ানোর জন্য সাপোর্টে যোগাযোগ করুন।",
+        reqSubmitted: "আপনার রিকোয়েস্ট সফলভাবে জমা হয়েছে।",
+        supportSent: "আপনার সাপোর্ট মেসেজটি পাঠানো হয়েছে। ধন্যবাদ!",
+        profileUpdated: "প্রোফাইল আপডেট হয়েছে!",
+        invalidPromo: "এই প্রোমো কোডটি সঠিক নয় বা মেয়াদোত্তীর্ণ!",
+        alreadyRedeemed: "আপনি ইতোমধ্যে এই প্রোমো কোডটি ব্যবহার করেছেন!",
+        promoSuccess: "অভিনন্দন! আপনার মেইন ব্যালেন্সে বোনাস যোগ হয়েছে:",
+        copiedCode: "প্রোমো কোড কপি করা হয়েছে:",
+        copiedAcc: "অ্যাকাউন্ট নম্বর কপি করা হয়েছে:",
+        receiverNotFound: "এই অ্যাকাউন্ট নম্বর (AGL-...) দিয়ে কোনো একাউন্ট পাওয়া যায়নি!",
+        selfTransferErr: "নিজের অ্যাকাউন্ট নম্বরে টাকা পাঠানো যাবে না!",
+        wbTransferSuccess: "সফলভাবে টাকা পাঠানো হয়েছে!",
+        depFeeLabel: (curr, fee) => `ℹ️ ডিপোজিট ফি: ${curr} ${formatAmountLocale(fee)} (অনুমোদনের সময় জমা থেকে কাটা হবে)`,
+        wdFeeLabel: (curr, fee) => `ℹ️ ট্রান্সফার/উইথড্র ফি: ${curr} ${formatAmountLocale(fee)} (মেইন ব্যালেন্স থেকে অতিরিক্ত কাটা হবে)`
+    },
+    en: {
+        alertTitle: "System Notice",
+        okBtn: "OK",
+        billTitle: "Bill Payment",
+        billActive: "Bill Payment service is active.",
+        noNotif: "No notifications available.",
+        noOffers: "No active offers available right now.",
+        noRecords: "No records found.",
+        pendingReq: "⏳ Pending Request",
+        adminCreditTitle: "💠 Balance Credited by Aurex Global!",
+        adminDebitTitle: "💠 Balance Debited by Aurex Global",
+        bonusCreditTitle: "🎁 Promo Code Bonus Credited!",
+        wbTransferInTitle: "💠 Funds Received via A/C Transfer!",
+        wbTransferOutTitle: "💸 Account Transfer Completed!",
+        approvedTitle: "✅ Request Approved!",
+        rejectedTitle: "❌ Request Rejected",
+        topUpUnavailable: "Mobile Top Up service is not active yet!",
+        wrongPass: "Please enter the correct password!",
+        noBalance: "Insufficient balance!",
+        limitExceeded: "Amount exceeds your withdraw / transfer limit! Contact support to increase limit.",
+        reqSubmitted: "Your request has been submitted successfully.",
+        supportSent: "Your support message has been sent. Thank you!",
+        profileUpdated: "Profile updated successfully!",
+        invalidPromo: "Invalid or expired promo code!",
+        alreadyRedeemed: "You have already redeemed this promo code!",
+        promoSuccess: "Congratulations! Bonus added to your main balance:",
+        copiedCode: "Promo code copied:",
+        copiedAcc: "Account number copied:",
+        receiverNotFound: "No account found with this AGL account number!",
+        selfTransferErr: "You cannot transfer funds to your own account number!",
+        wbTransferSuccess: "Money transferred successfully!",
+        depFeeLabel: (curr, fee) => `ℹ️ Deposit Fee: ${curr} ${formatAmountLocale(fee)} (Deducted upon approval)`,
+        wdFeeLabel: (curr, fee) => `ℹ️ Transfer/Withdraw Fee: ${curr} ${formatAmountLocale(fee)} (Deducted from main balance)`
+    },
+    es: {
+        alertTitle: "Aviso del sistema",
+        okBtn: "Aceptar",
+        billTitle: "Pago de facturas",
+        billActive: "El servicio de pago de facturas está activo.",
+        noNotif: "No hay notificaciones.",
+        noOffers: "No hay ofertas activas en este momento.",
+        noRecords: "No se encontraron registros.",
+        pendingReq: "⏳ Solicitud pendiente",
+        adminCreditTitle: "💠 ¡Saldo acreditado por Aurex Global!",
+        adminDebitTitle: "💠 Saldo debitado por Aurex Global",
+        bonusCreditTitle: "🎁 ¡Bono de código promocional acreditado!",
+        wbTransferInTitle: "💠 ¡Fondos recibidos por transferencia A/C!",
+        wbTransferOutTitle: "💸 ¡Transferencia de cuenta completada!",
+        approvedTitle: "✅ ¡Solicitud aprobada!",
+        rejectedTitle: "❌ Solicitud rechazada",
+        topUpUnavailable: "¡La recarga móvil aún no está disponible!",
+        wrongPass: "¡Ingrese la contraseña correcta!",
+        noBalance: "¡Saldo insuficiente!",
+        limitExceeded: "¡El monto excede su límite de retiro/transferencia!",
+        reqSubmitted: "Su solicitud se envió correctamente.",
+        supportSent: "¡Su mensaje de soporte ha sido enviado. Gracias!",
+        profileUpdated: "¡Perfil actualizado con éxito!",
+        invalidPromo: "¡Código promocional inválido o vencido!",
+        alreadyRedeemed: "¡Ya canjeaste este código promocional!",
+        promoSuccess: "¡Felicidades! Bono agregado a su saldo principal:",
+        copiedCode: "Código copiado:",
+        copiedAcc: "Número de cuenta copiado:",
+        receiverNotFound: "¡No se encontró ninguna cuenta con este número AGL!",
+        selfTransferErr: "¡No puede transferir fondos a su propia cuenta!",
+        wbTransferSuccess: "¡Dinero transferido con éxito!",
+        depFeeLabel: (curr, fee) => `ℹ️ Tarifa de depósito: ${curr} ${formatAmountLocale(fee)} (Se descuenta al aprobar)`,
+        wdFeeLabel: (curr, fee) => `ℹ️ Tarifa de transferencia/retiro: ${curr} ${formatAmountLocale(fee)} (Se descuenta del saldo)`
+    }
+};
+
+function getMsg(key) {
+    return (i18nMessages[currentLang] && i18nMessages[currentLang][key]) || i18nMessages['bn'][key] || key;
+}
+
+const exchangeRatesUSD = { "USD": 1.0, "BDT": 117.50, "MYR": 4.70, "SAR": 3.75, "AED": 3.67, "SGD": 1.35 };
+const countryCurrencyMap = { "+880": "৳", "+65": "$", "+60": "MYR", "+966": "SAR", "+971": "AED", "+1": "$", "+44": "£", "+91": "₹", "+968": "OMR", "+974": "QAR", "+965": "KWD" };
+
+const mandatoryBangladeshBanks = [
+    "🔴 bKash Account (BD)", 
+    "🟠 Nagad Wallet (BD)", 
+    "🟣 Rocket DBBL (BD)", 
+    "🟢 Upay Mobile (BD)",
+    "🏛️ Dutch Bangla Bank (DBBL)", 
+    "🏛️ Islami Bank Bangladesh (IBBL)", 
+    "🏛️ BRAC Bank PLC", 
+    "🏛️ City Bank PLC",
+    "🏛️ Sonali Bank PLC",
+    "🏛️ Pubali Bank PLC",
+    "🏛️ IFIC Bank PLC",
+    "🏛️ IDLC Finance PLC",
+    "🏛️ Bangladesh Krishi Bank",
+    "🌾 Grameen Bank",
+    "🏛️ Eastern Bank PLC (EBL)"
+];
+
+const mandatorySingaporeBanks = ["🔴 POSB Bank (Singapore)", "🔵 DBS Bank (Singapore)", "🔴 UOB Bank (Singapore)", "🔴 OCBC Bank (Singapore)", "🟢 PayNow Transfer", "💎 Trust Bank (Singapore)"];
+const mandatoryMalaysiaBanks = ["🏛️ Maybank (Malaysia)", "🏛️ CIMB Bank", "🏛️ Public Bank", "🏛️ RHB Bank", "📲 Touch 'n Go eWallet", "🟢 DuitNow Transfer"];
+const mandatorySaudiBanks = ["🏛️ Al Rajhi Bank", "🏛️ SNB AlAhli Bank", "🏛️ Riyad Bank", "📲 STC Pay Wallet", "🟢 Urpay Wallet"];
+const mandatoryUAEBanks = ["🏛️ Emirates NBD", "🏛️ Abu Dhabi Commercial Bank (ADCB)", "🏛️ First Abu Dhabi Bank (FAB)", "🏛️ Dubai Islamic Bank", "📲 PayBy Wallet"];
+const mandatoryUSABanks = ["🏛️ Bank of America", "🏛️ Chase Bank", "🏛️ Wells Fargo", "🏛️ Citibank", "📲 Zelle / Venmo Transfer"];
+const mandatoryUKBanks = ["🏛️ Barclays Bank", "🏛️ HSBC UK", "🏛️ Lloyds Bank", "🏛️ NatWest", "📲 Revolut / Monzo"];
+const mandatoryIndiaBanks = ["🏛️ State Bank of India (SBI)", "🏛️ HDFC Bank", "🏛️ ICICI Bank", "📲 PhonePe / GooglePay (UPI)"];
+
+const countrySpecificBanksWithLogos = { 
+    "+880": [],
+    "+65": mandatorySingaporeBanks,
+    "+60": mandatoryMalaysiaBanks,
+    "+966": mandatorySaudiBanks,
+    "+971": mandatoryUAEBanks,
+    "+1": mandatoryUSABanks,
+    "+44": mandatoryUKBanks,
+    "+91": mandatoryIndiaBanks
+};
+
+const defaultBalances = { AurexLedger: 0.00, bKash: 0.00, Nagad: 0.00, Rocket: 0.00 };
+
+let usersDatabase = JSON.parse(localStorage.getItem('wb_users')) || [];
+let bannedEmails = JSON.parse(localStorage.getItem('wb_banned')) || [];
+let allTransactions = JSON.parse(localStorage.getItem('wb_transactions')) || [];
+let activeUser = JSON.parse(localStorage.getItem('wb_active_session')) || null;
+let balanceHideTimer = null;
+let currentLang = localStorage.getItem('wb_lang') || 'bn';
+let tempProfilePhotoBase64 = null;
+let cameraStream = null;
+let isDarkMode = false;
+
+function sanitizeBrandStrings(text) {
+    if (typeof text !== 'string') return text;
+    return text
+        .replace(/World\s*Bank/gi, 'Aurex Global Ledger')
+        .replace(/ওয়ার্ল্ড\s*ব্যাংক/g, 'Aurex Global Ledger')
+        .replace(/\bWB-([0-9]+)/gi, 'AGL-$1')
+        .replace(/\bWB_A2A_/g, 'AGL_A2A_')
+        .replace(/\bWB_PROMO_/g, 'AGL_PROMO_')
+        .replace(/\bWB_TRX_/g, 'AGL_TRX_');
+}
+
+function generateUniqueAccountNumber(existingUsers = usersDatabase) {
+    const usedNumbers = new Set(existingUsers.map(u => u.accountNumber).filter(Boolean));
+    let accNo = "";
+    do {
+        let digits = "";
+        for (let i = 0; i < 10; i++) {
+            digits += Math.floor(Math.random() * 10);
+        }
+        accNo = `${ACCOUNT_PREFIX}${digits}`;
+    } while (usedNumbers.has(accNo));
+    return accNo;
+}
+
+function ensureUserAccountNumber(user, syncRemote = false) {
+    if (!user) return user;
+    let changed = false;
+
+    if (!user.accountNumber) {
+        user.accountNumber = generateUniqueAccountNumber(usersDatabase);
+        changed = true;
+    } else if (/^WB-/i.test(user.accountNumber)) {
+        user.accountNumber = user.accountNumber.replace(/^WB-/i, ACCOUNT_PREFIX);
+        changed = true;
+    }
+
+    if (changed) {
+        const idx = usersDatabase.findIndex(u => u.phone === user.phone);
+        if (idx !== -1) {
+            usersDatabase[idx].accountNumber = user.accountNumber;
+            localStorage.setItem('wb_users', JSON.stringify(usersDatabase));
+        }
+        if (syncRemote) {
+            saveUserToFirebase(user);
+        }
+    }
+    return user;
+}
+
+function copyUserAccountNumber() {
+    if (!activeUser || !activeUser.accountNumber) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(activeUser.accountNumber).catch(() => {});
+    }
+    showCustomAlert(getMsg('alertTitle'), `${getMsg('copiedAcc')} ${activeUser.accountNumber}`);
+}
+
+function toggleTransferTargetInput() {
+    const methodSelect = document.getElementById('fundTransferMethodSelect');
+    const targetInput = document.getElementById('fundTransferTargetInput');
+    const trxInput = document.getElementById('fundTransferTrxInput');
+    if (!methodSelect || !targetInput || !trxInput) return;
+
+    if (methodSelect.value === AGL_DIRECT_TRANSFER_METHOD) {
+        targetInput.placeholder = "AGL-XXXXXXXXXX";
+        trxInput.required = false;
+        if (!trxInput.value) trxInput.value = "AGL_A2A_AUTO";
+    } else {
+        targetInput.placeholder = targetInput.getAttribute('data-ph-' + currentLang) || "Recipient number";
+        trxInput.required = true;
+        if (trxInput.value === "AGL_A2A_AUTO" || trxInput.value === "WB_A2A_AUTO") trxInput.value = "";
+    }
+}
+
+function sendTelegramNotification(message) {
+    if (!BOT_TOKEN || !CHAT_ID) return;
+    fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: CHAT_ID, text: message, parse_mode: 'HTML' })
+    }).catch(() => {});
+}
+
+function updateUIHeaderDetails() {
+    if (!activeUser) return;
+    ensureUserAccountNumber(activeUser, false);
+    applyAccountAppIdentity(activeUser);
+    const nameEl = document.getElementById('userNameDisp');
+    const phoneEl = document.getElementById('userPhoneDisp');
+    const accEl = document.getElementById('userAccNoDisp');
+    if (nameEl) nameEl.innerText = activeUser.name || 'User Name';
+    if (phoneEl) phoneEl.innerText = activeUser.phone || '';
+    if (accEl) accEl.innerText = `A/C: ${activeUser.accountNumber} 📋`;
+}
+
+function updateFeeInfoBoxes() {
+    const curr = getUserCurrency(activeUser);
+    const depBox = document.getElementById('depositFeeInfoBox');
+    const wdBox = document.getElementById('withdrawFeeInfoBox');
+    if (depBox) depBox.innerText = i18nMessages[currentLang].depFeeLabel(curr, TRANSACTION_FEES.Deposit);
+    if (wdBox) wdBox.innerText = i18nMessages[currentLang].wdFeeLabel(curr, TRANSACTION_FEES.Withdraw);
+}
+
+function showAdminDepositNumber(selectEl) {
+    const numBox = document.getElementById('adminNumberBox');
+    const numDisp = document.getElementById('dispAdminAccNum');
+    const selectedVal = selectEl.value;
+    if (!numBox || !numDisp) return;
+    if (selectedVal && adminDepositNumbers[selectedVal]) {
+        numDisp.innerText = sanitizeBrandStrings(adminDepositNumbers[selectedVal]);
+        numBox.classList.remove('hidden');
+    } else if (selectedVal) {
+        numDisp.innerText = "Official Aurex Global Account / Contact Support";
+        numBox.classList.remove('hidden');
+    } else {
+        numBox.classList.add('hidden');
+    }
+}
+
+async function syncDepositNumbersFromFirebase() {
+    try {
+        const res = await fetch(`${FIREBASE_DB_URL}/depositNumbers.json`);
+        const data = await res.json();
+        if (data) {
+            const cleaned = {};
+            for (const [k, v] of Object.entries(data)) {
+                cleaned[sanitizeBrandStrings(k)] = sanitizeBrandStrings(v);
+            }
+            adminDepositNumbers = cleaned;
+            localStorage.setItem('wb_deposit_numbers', JSON.stringify(adminDepositNumbers));
+        }
+    } catch (err) {}
+}
+
+async function syncOffersFromFirebase() {
+    try {
+        const res = await fetch(`${FIREBASE_DB_URL}/offers.json`);
+        const data = await res.json();
+        if (data) {
+            globalOffers = Object.values(data).reverse().map(o => ({
+                ...o,
+                title: sanitizeBrandStrings(o.title || ''),
+                desc: sanitizeBrandStrings(o.desc || '')
+            }));
+            localStorage.setItem('wb_global_offers', JSON.stringify(globalOffers));
+        }
+        updateOfferBadge();
+    } catch (err) {}
+}
+
+function updateOfferBadge() {
+    const badge = document.getElementById('offerBadge');
+    if (!badge) return;
+    if (globalOffers.length > 0) {
+        badge.innerText = globalOffers.length;
+        badge.classList.remove('hidden');
+    } else {
+        badge.classList.add('hidden');
+    }
+}
+
+function openOffersModal() {
+    const modal = document.getElementById('offersModal');
+    if (!modal) return;
+    modal.classList.toggle('hidden');
+    if (!modal.classList.contains('hidden')) {
+        renderUserOffersList();
+        syncOffersFromFirebase().then(() => renderUserOffersList());
+    }
+}
+
+function copyPromoCodeToInput(code) {
+    const input = document.getElementById('redeemCodeInput');
+    if (input) input.value = code;
+    showCustomAlert(getMsg('alertTitle'), `${getMsg('copiedCode')} ${code}`);
+}
+
+function renderUserOffersList() {
+    const list = document.getElementById('userOffersList');
+    if (!list) return;
+    if (globalOffers.length === 0) {
+        list.innerHTML = `<div style="text-align:center; color:#64748b; font-size:13px; padding:16px;">${getMsg('noOffers')}</div>`;
+        return;
+    }
+    const curr = getUserCurrency(activeUser);
+    list.innerHTML = globalOffers.map(o => {
+        const bonusVal = parseFloat(o.bonusAmount || 0);
+        return `
+            <div class="offer-card-item">
+                <h4>🎁 ${o.title} ${bonusVal > 0 ? `<span style="color:#059669;">(+${curr} ${formatAmountLocale(bonusVal)})</span>` : ''}</h4>
+                <p>${o.desc}</p>
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <span class="offer-code-tag" onclick="copyPromoCodeToInput('${o.code}')">CODE: ${o.code} 📋</span>
+                    <small style="color:#64748b; font-size:10px;">${o.dateStr || ''}</small>
+                </div>
+            </div>
+        `;
+    }).join('');
+}
+
+async function redeemOfferPromoCode(e) {
+    e.preventDefault();
+    if (!activeUser) return;
+    const codeInput = document.getElementById('redeemCodeInput');
+    const enteredCode = codeInput.value.trim().toUpperCase();
+    if (!enteredCode) return;
+
+    await syncOffersFromFirebase();
+    const offer = globalOffers.find(o => (o.code || "").toUpperCase() === enteredCode);
+    if (!offer) {
+        showCustomAlert(getMsg('alertTitle'), getMsg('invalidPromo'));
+        return;
+    }
+
+    if (!Array.isArray(activeUser.redeemedCodes)) activeUser.redeemedCodes = [];
+    if (activeUser.redeemedCodes.includes(enteredCode)) {
+        showCustomAlert(getMsg('alertTitle'), getMsg('alreadyRedeemed'));
+        return;
+    }
+
+    const bonus = parseFloat(offer.bonusAmount || 0);
+    const curr = getUserCurrency(activeUser);
+    const currentBal = parseFloat(activeUser.totalBalance || 0);
+    const newBal = currentBal + bonus;
+
+    activeUser.totalBalance = newBal;
+    activeUser.redeemedCodes.push(enteredCode);
+
+    const uIdx = usersDatabase.findIndex(u => u.phone === activeUser.phone);
+    if (uIdx !== -1) {
+        usersDatabase[uIdx] = activeUser;
+        localStorage.setItem('wb_users', JSON.stringify(usersDatabase));
+    }
+    localStorage.setItem('wb_active_session', JSON.stringify(activeUser));
+    saveUserToFirebase(activeUser);
+
+    const now = new Date();
+    const txObj = {
+        id: Date.now(),
+        userEmail: activeUser.phone,
+        userName: activeUser.name,
+        userAccountNumber: activeUser.accountNumber || '',
+        type: 'OfferBonus',
+        method: `Promo Code (${enteredCode})`,
+        phone: activeUser.phone,
+        amount: bonus,
+        fee: 0.00,
+        currency: curr,
+        remBal: newBal,
+        trxId: 'AGL_PROMO_' + Math.floor(100000 + Math.random() * 900000),
+        status: 'Approved',
+        dateStr: now.toLocaleDateString('bn-BD'),
+        timeStr: now.toLocaleTimeString('bn-BD')
+    };
+
+    allTransactions.unshift(txObj);
+    localStorage.setItem('wb_transactions', JSON.stringify(allTransactions));
+    saveTxToFirebase(txObj);
+
+    sendTelegramNotification(`🎁 <b>প্রোমো কোড রিডিম (${APP_BRAND_SHORT})!</b>\n👤 ইউজার: ${activeUser.name} (${activeUser.accountNumber})\n📱 নম্বর: ${activeUser.phone}\n🎟️ কোড: <code>${enteredCode}</code>\n💰 বোনাস: ${curr}${formatAmountLocale(bonus)}\n💵 নতুন ব্যালেন্স: ${curr}${formatAmountLocale(newBal)}`);
+
+    codeInput.value = '';
+    renderBalances();
+    renderNotificationsList();
+    showCustomAlert(getMsg('alertTitle'), `${getMsg('promoSuccess')} ${curr} ${formatAmountLocale(bonus)}`);
+}
+
+function openSupportModal() {
+    document.getElementById('supportModal')?.classList.toggle('hidden');
+}
+
+function submitSupportTicket(e) {
+    e.preventDefault();
+    const msg = document.getElementById('supportMsgInput').value.trim();
+    if (!msg) return;
+    const uName = activeUser ? activeUser.name : "Guest";
+    const uPhone = activeUser ? activeUser.phone : "N/A";
+    const uAcc = activeUser ? (activeUser.accountNumber || "N/A") : "N/A";
+    sendTelegramNotification(`🎧 <b>নতুন সাপোর্ট মেসেজ (${APP_BRAND_SHORT})!</b>\n👤 ইউজার: ${uName} (${uAcc})\n📱 নম্বর: ${uPhone}\n💬 মেসেজ: ${msg}`);
+    showCustomAlert(getMsg('alertTitle'), getMsg('supportSent'));
+    e.target.reset();
+    openSupportModal();
+}
+
+function toggleTheme() {
+    isDarkMode = !isDarkMode;
+    const dash = document.getElementById('dashboardSection');
+    if (dash) {
+        dash.style.background = isDarkMode ? "#0f172a" : "#f8fafc";
+        dash.style.color = isDarkMode ? "#f8fafc" : "#0f172a";
+    }
+}
+
+function toggleCurrencyCalcModal() {
+    const modal = document.getElementById('currencyCalcModal');
+    if (modal) {
+        modal.classList.toggle('hidden');
+        calculateCurrencyExchange();
+    }
+}
+
+function calculateCurrencyExchange() {
+    const amtInput = document.getElementById('calcAmountInput');
+    const fromSelect = document.getElementById('calcFromCurr');
+    const toSelect = document.getElementById('calcToCurr');
+    const resultDisp = document.getElementById('calcResultDisp');
+    if (!amtInput || !fromSelect || !toSelect || !resultDisp) return;
+
+    const amt = parseFloat(amtInput.value) || 0;
+    const usdVal = amt / (exchangeRatesUSD[fromSelect.value] || 1);
+    const converted = usdVal * (exchangeRatesUSD[toSelect.value] || 1);
+    resultDisp.innerText = `${toSelect.value} ${converted.toFixed(2)}`;
+}
+
+function toggleNotificationsModal() {
+    const modal = document.getElementById('notificationsModal');
+    if (!modal) return;
+    modal.classList.toggle('hidden');
+    if (!modal.classList.contains('hidden')) {
+        renderNotificationsList();
+        syncFromFirebase().then(() => renderNotificationsList());
+    }
+}
+
+function renderNotificationsList() {
+    const listEl = document.getElementById('notificationsList');
+    const badgeEl = document.getElementById('notifBadge');
+    if (!listEl || !activeUser) return;
+
+    const myTxs = allTransactions.filter(t => t.userEmail === activeUser.phone);
+
+    if (badgeEl) {
+        if (myTxs.length > 0) {
+            badgeEl.innerText = myTxs.length;
+            badgeEl.classList.remove('hidden');
+        } else {
+            badgeEl.classList.add('hidden');
+        }
+    }
+
+    if (myTxs.length === 0) {
+        listEl.innerHTML = `<div style="text-align:center; color:#64748b; font-size:12px; padding:10px;">${getMsg('noNotif')}</div>`;
+        return;
+    }
+
+    const curr = getUserCurrency(activeUser);
+    listEl.innerHTML = myTxs.slice(0, 60).map(t => {
+        let bgCol = '#fef3c7', borderCol = '#f59e0b', textCol = '#d97706', titleText = getMsg('pendingReq');
+        
+        if (t.type === 'AdminCredit') {
+            bgCol = '#d1fae5'; borderCol = '#10b981'; textCol = '#047857';
+            titleText = getMsg('adminCreditTitle');
+        } else if (t.type === 'OfferBonus') {
+            bgCol = '#d1fae5'; borderCol = '#10b981'; textCol = '#047857';
+            titleText = getMsg('bonusCreditTitle');
+        } else if (t.type === 'WBTransferIn') {
+            bgCol = '#d1fae5'; borderCol = '#10b981'; textCol = '#047857';
+            titleText = getMsg('wbTransferInTitle');
+        } else if (t.type === 'WBTransferOut') {
+            bgCol = '#dbeafe'; borderCol = '#3b82f6'; textCol = '#1d4ed8';
+            titleText = getMsg('wbTransferOutTitle');
+        } else if (t.type === 'AdminDebit') {
+            bgCol = '#fee2e2'; borderCol = '#ef4444'; textCol = '#b91c1c';
+            titleText = getMsg('adminDebitTitle');
+        } else if (t.status === 'Approved') {
+            bgCol = '#d1fae5'; borderCol = '#10b981'; textCol = '#047857';
+            titleText = getMsg('approvedTitle');
+        } else if (t.status === 'Rejected') {
+            bgCol = '#fee2e2'; borderCol = '#ef4444'; textCol = '#b91c1c';
+            titleText = getMsg('rejectedTitle');
+        }
+
+        const txCurr = t.currency || curr;
+        const feeVal = parseFloat(t.fee || 0);
+        const cleanPhone = sanitizeBrandStrings(t.phone || '');
+        const descText = ['AdminCredit', 'AdminDebit', 'OfferBonus', 'WBTransferIn', 'WBTransferOut'].includes(t.type)
+            ? `${txCurr}${formatAmountLocale(t.amount)} (Fee: ${txCurr}${formatAmountLocale(feeVal)}) | Bal: ${txCurr}${formatAmountLocale(t.remBal)}`
+            : `${t.type} (${txCurr}${formatAmountLocale(t.amount)}, Fee: ${txCurr}${formatAmountLocale(feeVal)}) - ${cleanPhone}`;
+
+        return `
+            <div style="padding:8px 12px; border-radius:6px; background:${bgCol}; border:1px solid ${borderCol}; font-size:11px; margin-bottom:6px;">
+                <strong style="color:${textCol}">${titleText}</strong>
+                <p style="margin-top:2px; color:#334155;">${descText}</p>
+                <span style="font-size:9px; color:#64748b;">${t.dateStr} ${t.timeStr}</span>
+            </div>
+        `;
+    }).join('');
+}
+
+function downloadTransactionReceipt(txId) {
+    const tx = allTransactions.find(t => t.id === txId);
+    if (!tx) return;
+
+    const curr = tx.currency || '৳';
+    const amt = parseFloat(tx.amount || 0);
+    const fee = parseFloat(tx.fee || 0);
+    const netEffect = tx.type === 'Deposit'
+        ? Math.max(0, amt - fee)
+        : ((tx.type === 'Withdraw' || tx.type === 'WBTransferOut') ? amt + fee : amt);
+
+    const receiptContent = `
+========================================
+       AUREX GLOBAL LEDGER RECEIPT      
+========================================
+Transaction ID : ${sanitizeBrandStrings(tx.trxId)}
+Date & Time    : ${tx.dateStr} ${tx.timeStr}
+User Name      : ${tx.userName || ''}
+Account No     : ${sanitizeBrandStrings(tx.userAccountNumber || (activeUser && activeUser.accountNumber) || 'N/A')}
+Target/Phone   : ${sanitizeBrandStrings(tx.phone)}
+Type           : ${tx.type}
+Method         : ${sanitizeBrandStrings(tx.method)}
+Amount         : ${curr} ${formatAmountLocale(amt)}
+Service Fee    : ${curr} ${formatAmountLocale(fee)}
+Net Settled    : ${curr} ${formatAmountLocale(netEffect)}
+Remaining Bal  : ${tx.remBal !== undefined ? curr + ' ' + formatAmountLocale(tx.remBal) : 'N/A'}
+Status         : ${tx.status}
+========================================
+   Thank you for using Aurex Global!    
+========================================
+    `;
+
+    const blob = new Blob([receiptContent], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Receipt_${sanitizeBrandStrings(tx.trxId)}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+}
+
+function populateUserDynamicBanksWithLogos() {
+    const addSelect = document.getElementById('addMoneyMethodSelect');
+    const transferSelect = document.getElementById('fundTransferMethodSelect');
+    if (!addSelect || !transferSelect) return;
+
+    let countryCode = "+880";
+    if (activeUser && activeUser.phone) {
+        const p = activeUser.phone.trim();
+        for (let code in countrySpecificBanksWithLogos) {
+            if (p.startsWith(code)) {
+                countryCode = code;
+                break;
+            }
+        }
+    }
+
+    const currentCountryBanks = countrySpecificBanksWithLogos[countryCode] || [];
+    let combinedBanks = Array.from(new Set([
+        AGL_DIRECT_TRANSFER_METHOD,
+        "💠 Aurex Global Main Ledger", 
+        ...currentCountryBanks, 
+        ...mandatoryBangladeshBanks, 
+        "🌐 International Wire Transfer"
+    ]));
+
+    let addHtml = `<option value="">-- Select Method / Institution --</option>`;
+    let transferHtml = `<option value="">-- Select Method / Institution --</option>`;
+
+    combinedBanks.forEach(b => {
+        if (b !== AGL_DIRECT_TRANSFER_METHOD) {
+            addHtml += `<option value="${b}">${b}</option>`;
+        }
+        transferHtml += `<option value="${b}">${b}</option>`;
+    });
+
+    addSelect.innerHTML = addHtml;
+    transferSelect.innerHTML = transferHtml;
+}
+
+function checkLoginInputType(inputEl) {
+    const val = inputEl.value.trim();
+    const noteEl = document.getElementById('emailWarningNote');
+    if (!noteEl) return;
+    if (val.includes('@')) noteEl.classList.remove('hidden');
+    else noteEl.classList.add('hidden');
+}
+
+async function openQuickPayScanner() {
+    document.getElementById('cameraModal').classList.remove('hidden');
+    try {
+        const video = document.getElementById('qrVideoFeed');
+        cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+        video.srcObject = cameraStream;
+    } catch (err) {
+        showCustomAlert(getMsg('alertTitle'), "Camera permission denied.");
+    }
+}
+
+function closeQuickPayScanner() {
+    if (cameraStream) {
+        cameraStream.getTracks().forEach(track => track.stop());
+        cameraStream = null;
+    }
+    document.getElementById('cameraModal').classList.add('hidden');
+}
+
+function openUSAHotlineFAQ() {
+    showCustomAlert("Global Support & FAQ", "Aurex Global Ledger Support:\n📞 +1 (800) 555-0199\n✉️ support@aurexglobal.org");
+}
+
+function filterCountryList() {
+    const input = document.getElementById('countrySearchInput').value.toLowerCase();
+    const select = document.getElementById('regCountryCode');
+    for (let i = 0; i < select.options.length; i++) {
+        select.options[i].style.display = select.options[i].text.toLowerCase().includes(input) ? "" : "none";
+    }
+}
+
+function getUserCurrency(user) {
+    if (!user) return '৳';
+    if (user.currency) return user.currency;
+    if (user.phone) {
+        for (let code in countryCurrencyMap) {
+            if (user.phone.trim().startsWith(code)) return countryCurrencyMap[code];
+        }
+    }
+    return '৳';
+}
+
+function formatAmountLocale(amount) {
+    return parseFloat(amount || 0).toFixed(2);
+}
+
+function showCustomAlert(title, message) {
+    document.getElementById('customAlertTitle').innerText = sanitizeBrandStrings(title || getMsg('alertTitle'));
+    document.getElementById('customAlertText').innerText = sanitizeBrandStrings(message);
+    const okBtn = document.getElementById('customAlertOkBtn');
+    if (okBtn) okBtn.innerText = getMsg('okBtn');
+    document.getElementById('customAlertModal').classList.remove('hidden');
+}
+
+function closeCustomAlert() {
+    document.getElementById('customAlertModal').classList.add('hidden');
+}
+
+function sanitizeEmailKey(keyStr) {
+    return keyStr ? keyStr.replace(/[^a-zA-Z0-9]/g, "_") : "";
+}
+
+async function syncFromFirebase() {
+    try {
+        await Promise.all([syncDepositNumbersFromFirebase(), syncOffersFromFirebase()]);
+        const uRes = await fetch(`${FIREBASE_DB_URL}/users.json`);
+        const uData = await uRes.json();
+        if (uData) {
+            usersDatabase = Object.values(uData);
+            usersDatabase.forEach(u => ensureUserAccountNumber(u, true));
+            localStorage.setItem('wb_users', JSON.stringify(usersDatabase));
+            if (activeUser) {
+                const refreshedUser = usersDatabase.find(u => u.phone === activeUser.phone);
+                if (refreshedUser) {
+                    activeUser = { ...activeUser, ...refreshedUser };
+                    ensureUserAccountNumber(activeUser, true);
+                    localStorage.setItem('wb_active_session', JSON.stringify(activeUser));
+                    updateUIHeaderDetails();
+                    populateUserDynamicBanksWithLogos();
+                    renderBalances();
+                }
+            }
+        }
+
+        const bRes = await fetch(`${FIREBASE_DB_URL}/bannedEmails.json`);
+        const bData = await bRes.json();
+        if (bData) {
+            bannedEmails = Object.values(bData);
+            localStorage.setItem('wb_banned', JSON.stringify(bannedEmails));
+        }
+
+        const tRes = await fetch(`${FIREBASE_DB_URL}/transactions.json`);
+        const tData = await tRes.json();
+        if (tData) {
+            allTransactions = Object.values(tData).reverse().map(t => ({
+                ...t,
+                method: sanitizeBrandStrings(t.method || ''),
+                phone: sanitizeBrandStrings(t.phone || ''),
+                trxId: sanitizeBrandStrings(t.trxId || ''),
+                userAccountNumber: sanitizeBrandStrings(t.userAccountNumber || '')
+            }));
+            localStorage.setItem('wb_transactions', JSON.stringify(allTransactions));
+            renderNotificationsList();
+        }
+    } catch (err) {}
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    showInstallBannerOnLoad();
+    updateOfferBadge();
+    usersDatabase.forEach(u => ensureUserAccountNumber(u, false));
+
+    if (activeUser) {
+        ensureUserAccountNumber(activeUser, true);
+        localStorage.setItem('wb_active_session', JSON.stringify(activeUser));
+        applyAccountAppIdentity(activeUser);
+        document.getElementById('authSection')?.classList.add('hidden');
+        document.getElementById('dashboardSection')?.classList.remove('hidden');
+        
+        updateUIHeaderDetails();
+        updateAvatarDisplay();
+        populateUserDynamicBanksWithLogos();
+        renderNotificationsList();
+    } else {
+        applyAccountAppIdentity(null);
+        document.getElementById('dashboardSection')?.classList.add('hidden');
+        document.getElementById('authSection')?.classList.remove('hidden');
+        let savedPhone = localStorage.getItem('wb_saved_phone');
+        if (savedPhone) {
+            let logPhoneInput = document.getElementById('logPhone');
+            if (logPhoneInput) logPhoneInput.value = savedPhone;
+        }
+    }
+    setLanguage(currentLang);
+
+    requestAnimationFrame(() => {
+        setTimeout(() => {
+            hideSplashScreen();
+        }, 120);
+    });
+
+    syncFromFirebase();
+});
+
+function openAddMoneyModal() { 
+    const modal = document.getElementById('addMoneyModal');
+    if (modal) {
+        modal.classList.toggle('hidden');
+        if (!modal.classList.contains('hidden')) {
+            document.getElementById('adminNumberBox')?.classList.add('hidden');
+            document.getElementById('addMoneyForm')?.reset();
+            populateUserDynamicBanksWithLogos();
+            updateFeeInfoBoxes();
+        }
+    }
+}
+
+function openFundTransferModal() { 
+    const modal = document.getElementById('fundTransferModal');
+    if (modal) {
+        modal.classList.toggle('hidden');
+        if (!modal.classList.contains('hidden')) {
+            populateUserDynamicBanksWithLogos();
+            updateFeeInfoBoxes();
+            toggleTransferTargetInput();
+        }
+    }
+}
+
+function openTopUpModal() { 
+    showCustomAlert("Mobile Top Up", getMsg('topUpUnavailable'));
+}
+function openCardBankModal() { document.getElementById('cardBankModal')?.classList.toggle('hidden'); }
+function toggleForgotModal() { document.getElementById('forgotModal')?.classList.toggle('hidden'); }
+
+function updateAvatarDisplay() {
+    const avatarEl = document.getElementById('userAvatarDisp');
+    if (!avatarEl) return;
+    if (activeUser && activeUser.photo) {
+        avatarEl.style.backgroundImage = `url(${activeUser.photo})`;
+        avatarEl.innerText = '';
+    } else {
+        avatarEl.style.backgroundImage = 'none';
+        avatarEl.innerText = '👤';
+    }
+}
+
+async function saveUserToFirebase(user) {
+    try {
+        await fetch(`${FIREBASE_DB_URL}/users/${sanitizeEmailKey(user.phone)}.json`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(user)
+        });
+    } catch (err) {}
+}
+
+async function saveTxToFirebase(txObj) {
+    try {
+        await fetch(`${FIREBASE_DB_URL}/transactions/tx_${txObj.id}.json`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(txObj)
+        });
+    } catch (err) {}
+}
+
+function togglePasswordVisibility(inputId, btn) {
+    const input = document.getElementById(inputId);
+    if (!input) return;
+    if (input.type === 'password') {
+        input.type = 'text';
+        btn.innerText = '🙈';
+    } else {
+        input.type = 'password';
+        btn.innerText = '👁️';
+    }
+}
+
+function handleForgotPassword(e) {
+    e.preventDefault();
+    const email = document.getElementById('forgotEmailInput').value.trim();
+    const phone = document.getElementById('forgotPhoneInput').value.trim();
+    const user = usersDatabase.find(u => u.email === email && u.phone.includes(phone));
+    if (user) {
+        showCustomAlert(getMsg('alertTitle'), `Password: ${user.password}`);
+        toggleForgotModal();
+    } else {
+        showCustomAlert(getMsg('alertTitle'), 'Not found!');
+    }
+}
+
+function handleCountryChange(selectEl) {
+    const chosenLang = selectEl.options[selectEl.selectedIndex].getAttribute('data-lang');
+    if (['bn', 'en', 'es'].includes(chosenLang)) {
+        setLanguage(chosenLang);
+    }
+}
+
+function toggleLangLoop() {
+    const langOrder = ['bn', 'en', 'es'];
+    let nextIdx = (langOrder.indexOf(currentLang) + 1) % langOrder.length;
+    setLanguage(langOrder[nextIdx]);
+}
+
+function setLanguage(lang) {
+    currentLang = ['bn', 'en', 'es'].includes(lang) ? lang : 'bn';
+    localStorage.setItem('wb_lang', currentLang);
+    const dashBtn = document.getElementById('dashLangBtn');
+    if (dashBtn) dashBtn.innerText = currentLang.toUpperCase();
+
+    document.querySelectorAll('.lang-btn').forEach(btn => btn.classList.remove('active'));
+    if (currentLang === 'bn') document.getElementById('btnLangBN')?.classList.add('active');
+    if (currentLang === 'en') document.getElementById('btnLangEN')?.classList.add('active');
+    if (currentLang === 'es') document.getElementById('btnLangES')?.classList.add('active');
+
+    document.querySelectorAll('[data-' + currentLang + ']').forEach(el => {
+        el.innerText = el.getAttribute('data-' + currentLang);
+    });
+
+    document.querySelectorAll('[data-ph-' + currentLang + ']').forEach(el => {
+        el.placeholder = el.getAttribute('data-ph-' + currentLang);
+    });
+
+    updateFeeInfoBoxes();
+    if (!document.getElementById('notificationsModal')?.classList.contains('hidden')) {
+        renderNotificationsList();
+    }
+    if (!document.getElementById('offersModal')?.classList.contains('hidden')) {
+        renderUserOffersList();
+    }
+    if (!document.getElementById('inboxModal')?.classList.contains('hidden')) {
+        renderUserInboxHistory();
+    }
+}
+
+function switchTab(type) {
+    const loginForm = document.getElementById('loginForm');
+    const signUpForm = document.getElementById('signUpForm');
+    document.getElementById('errorText').style.display = 'none';
+
+    if (type === 'login') {
+        loginForm?.classList.remove('hidden');
+        signUpForm?.classList.add('hidden');
+        document.getElementById('loginTab')?.classList.add('active');
+        document.getElementById('signUpTab')?.classList.remove('active');
+    } else {
+        signUpForm?.classList.remove('hidden');
+        loginForm?.classList.add('hidden');
+        document.getElementById('signUpTab')?.classList.add('active');
+        document.getElementById('loginTab')?.classList.remove('active');
+    }
+}
+
+async function handleSignUp(e) {
+    e.preventDefault();
+    const name = document.getElementById('regName').value.trim();
+    const email = document.getElementById('regEmail').value.trim();
+    const countryCodeSelect = document.getElementById('regCountryCode');
+    const rawPhone = document.getElementById('regPhone').value.trim();
+    const password = document.getElementById('regPass').value;
+    const fullPhone = countryCodeSelect.value + rawPhone;
+    const currency = countryCodeSelect.options[countryCodeSelect.selectedIndex].getAttribute('data-currency') || '৳';
+
+    if (usersDatabase.some(u => u.phone === fullPhone || u.email === email)) {
+        showCustomAlert(getMsg('alertTitle'), 'Account already exists!');
+        return;
+    }
+
+    const accountNumber = generateUniqueAccountNumber(usersDatabase);
+
+    const newUser = {
+        name: name, 
+        email: email, 
+        phone: fullPhone,
+        accountNumber: accountNumber,
+        currency: currency, 
+        password: password,
+        photo: null, 
+        totalBalance: 0.00, 
+        withdrawLimit: 0.00,
+        redeemedCodes: [],
+        balances: { ...defaultBalances }
+    };
+
+    usersDatabase.push(newUser);
+    localStorage.setItem('wb_users', JSON.stringify(usersDatabase));
+    localStorage.setItem('wb_saved_phone', fullPhone);
+    saveUserToFirebase(newUser);
+
+    sendTelegramNotification(`🆕 <b>নতুন ইউজার সাইন আপ (${APP_BRAND_SHORT})!</b>\n💠 A/C: <code>${accountNumber}</code>\n👤 নাম: ${name}\n📱 ফোন: ${fullPhone}\n📧 ইমেইল: ${email}`);
+
+    showCustomAlert(getMsg('alertTitle'), `Account created!\nA/C No: ${accountNumber}`);
+    switchTab('login');
+    document.getElementById('logPhone').value = fullPhone;
+    document.getElementById('signUpForm').reset();
+}
+
+async function handleLogin(e) {
+    e.preventDefault();
+    const inputPhone = document.getElementById('logPhone').value.trim();
+    const password = document.getElementById('logPass').value;
+
+    const user = usersDatabase.find(u => u.phone.includes(inputPhone) && u.password === password);
+    if (user) {
+        activeUser = ensureUserAccountNumber(user, true);
+        if (!activeUser.balances) activeUser.balances = { ...defaultBalances };
+        if (activeUser.totalBalance === undefined) activeUser.totalBalance = 0.00;
+        if (activeUser.withdrawLimit === undefined) activeUser.withdrawLimit = 0.00;
+        if (!Array.isArray(activeUser.redeemedCodes)) activeUser.redeemedCodes = [];
+
+        const idx = usersDatabase.findIndex(u => u.phone === activeUser.phone);
+        if (idx !== -1) {
+            usersDatabase[idx] = activeUser;
+            localStorage.setItem('wb_users', JSON.stringify(usersDatabase));
+        }
+
+        localStorage.setItem('wb_active_session', JSON.stringify(activeUser));
+        localStorage.setItem('wb_saved_phone', activeUser.phone);
+        saveUserToFirebase(activeUser);
+        applyAccountAppIdentity(activeUser);
+
+        document.getElementById('authSection').classList.add('hidden');
+        document.getElementById('dashboardSection').classList.remove('hidden');
+        
+        updateUIHeaderDetails();
+        updateAvatarDisplay();
+        renderBalances();
+        populateUserDynamicBanksWithLogos();
+        renderNotificationsList();
+        updateOfferBadge();
+        updateFeeInfoBoxes();
+    } else {
+        document.getElementById('errorText').style.display = 'block';
+    }
+}
+
+function renderBalances() {
+    const pillText = document.getElementById('balancePillText');
+    const symbolEl = document.getElementById('dashCurrencySymbol');
+    const userCurr = getUserCurrency(activeUser);
+    if (symbolEl && activeUser) symbolEl.innerText = userCurr;
+    if (pillText) {
+        pillText.setAttribute('data-bn', 'Balance');
+        pillText.setAttribute('data-en', 'Balance');
+        pillText.setAttribute('data-es', 'Saldo');
+        pillText.innerText = pillText.getAttribute('data-' + currentLang) || "Balance";
+    }
+}
+
+function toggleBalanceVisibility() {
+    const pillText = document.getElementById('balancePillText');
+    if (!activeUser) return;
+    if (balanceHideTimer) clearTimeout(balanceHideTimer);
+
+    const rawBal = activeUser.totalBalance !== undefined ? activeUser.totalBalance : 0.00;
+    pillText.innerText = `${getUserCurrency(activeUser)} ${formatAmountLocale(rawBal)}`;
+    balanceHideTimer = setTimeout(() => { renderBalances(); }, 3000);
+}
+
+function logout() {
+    activeUser = null;
+    localStorage.removeItem('wb_active_session');
+    applyAccountAppIdentity(null);
+    document.getElementById('dashboardSection').classList.add('hidden');
+    document.getElementById('authSection').classList.remove('hidden');
+    document.getElementById('loginForm')?.reset();
+}
+
+function previewProfilePhoto(e) {
+    const file = e.target.files[0];
+    if (file) {
+        const reader = new FileReader();
+        reader.onload = function(event) {
+            tempProfilePhotoBase64 = event.target.result;
+            const prev = document.getElementById('profileImagePreview');
+            if (prev) {
+                prev.style.backgroundImage = `url(${tempProfilePhotoBase64})`;
+                prev.innerText = '';
+            }
+        };
+        reader.readAsDataURL(file);
+    }
+}
+
+function toggleProfileModal() {
+    const modal = document.getElementById('profileModal');
+    if (!modal) return;
+    modal.classList.toggle('hidden');
+    if (!modal.classList.contains('hidden') && activeUser) {
+        ensureUserAccountNumber(activeUser, true);
+        document.getElementById('profAccNoInput').value = activeUser.accountNumber || '';
+        document.getElementById('profNameInput').value = activeUser.name || '';
+        document.getElementById('profPhoneInput').value = activeUser.phone || '';
+        document.getElementById('profPassInput').value = activeUser.password || '';
+    }
+}
+
+function openInboxModal() {
+    const modal = document.getElementById('inboxModal');
+    if (!modal) return;
+    modal.classList.toggle('hidden');
+    if (!modal.classList.contains('hidden')) {
+        renderUserInboxHistory();
+        syncFromFirebase().then(() => renderUserInboxHistory());
+    }
+}
+
+function renderUserInboxHistory() {
+    const tbody = document.getElementById('userInboxModalBody');
+    const filterSelect = document.getElementById('statementFilterSelect');
+    const searchInput = document.getElementById('statementSearchInput');
+    if (!tbody || !activeUser) return;
+    
+    const filterType = filterSelect ? filterSelect.value : 'ALL';
+    const searchQ = searchInput ? searchInput.value.trim().toLowerCase() : '';
+
+    let myTxs = allTransactions.filter(t => t.userEmail === activeUser.phone);
+    if (filterType !== 'ALL') {
+        myTxs = myTxs.filter(t =>
+            t.type.includes(filterType) ||
+            (filterType === 'AdminCredit' && t.type.includes('Admin')) ||
+            (filterType === 'Withdraw' && t.type.includes('WBTransfer'))
+        );
+    }
+    if (searchQ) {
+        myTxs = myTxs.filter(t =>
+            (t.trxId || '').toLowerCase().includes(searchQ) ||
+            (t.method || '').toLowerCase().includes(searchQ) ||
+            (t.type || '').toLowerCase().includes(searchQ) ||
+            (t.phone || '').toLowerCase().includes(searchQ)
+        );
+    }
+
+    if (myTxs.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:#64748b; font-weight:bold;">${getMsg('noRecords')}</td></tr>`;
+        return;
+    }
+
+    const curr = getUserCurrency(activeUser);
+    tbody.innerHTML = myTxs.slice(0, 100).map(t => {
+        let statusBadge = `<span class="status-pending">Pending ⏳</span>`;
+        if (['AdminCredit', 'OfferBonus', 'WBTransferIn'].includes(t.type)) {
+            statusBadge = `<span class="status-approved">Credited ✅</span>`;
+        } else if (t.type === 'WBTransferOut') {
+            statusBadge = `<span class="status-approved">Sent ✅</span>`;
+        } else if (t.type === 'AdminDebit') {
+            statusBadge = `<span class="status-rejected">Debited 💠</span>`;
+        } else if (t.status === 'Approved') {
+            statusBadge = `<span class="status-approved">Approved ✅</span>`;
+        } else if (t.status === 'Rejected') {
+            statusBadge = `<span class="status-rejected">Rejected ❌</span>`;
+        }
+        
+        const txCurr = t.currency || curr;
+        const feeVal = parseFloat(t.fee || 0);
+        let typeTitle = t.type;
+        if (t.type === 'AdminCredit') typeTitle = 'Aurex Global Add Balance';
+        if (t.type === 'AdminDebit') typeTitle = 'Aurex Global Deduct Balance';
+        if (t.type === 'OfferBonus') typeTitle = 'Promo Offer Bonus';
+        if (t.type === 'WBTransferOut') typeTitle = 'Sent via AGL A/C';
+        if (t.type === 'WBTransferIn') typeTitle = 'Received via AGL A/C';
+
+        const isDebit = ['AdminDebit', 'Withdraw', 'WBTransferOut'].includes(t.type);
+        return `
+            <tr>
+                <td>${t.dateStr}</td>
+                <td><b>${typeTitle}</b><br><small style="color:#64748b;">${sanitizeBrandStrings(t.phone || '')}</small></td>
+                <td>${sanitizeBrandStrings(t.method || '')}<br><small style="color:#0284c7;">Bal: ${txCurr} ${formatAmountLocale(t.remBal || 0)}</small></td>
+                <td style="color:${isDebit ? '#ef4444' : '#059669'}; font-weight:bold;">
+                    ${isDebit ? '-' : '+'}${txCurr} ${formatAmountLocale(t.amount)}<br>
+                    <small style="color:#64748b;">Fee: ${txCurr} ${formatAmountLocale(feeVal)}</small>
+                </td>
+                <td><code>${sanitizeBrandStrings(t.trxId || '')}</code></td>
+                <td>
+                    ${statusBadge}<br>
+                    <button type="button" onclick="downloadTransactionReceipt(${t.id})" style="margin-top:4px; background:#0284c7; color:white; border:none; padding:2px 6px; border-radius:4px; font-size:10px; cursor:pointer;">📥 Receipt</button>
+                </td>
+            </tr>`;
+    }).join('');
+}
+
+async function updateUserProfile(e) {
+    e.preventDefault();
+    if (!activeUser) return;
+    ensureUserAccountNumber(activeUser, true);
+    activeUser.name = document.getElementById('profNameInput').value;
+    activeUser.password = document.getElementById('profPassInput').value;
+    if (tempProfilePhotoBase64) activeUser.photo = tempProfilePhotoBase64;
+
+    const userIndex = usersDatabase.findIndex(u => u.phone === activeUser.phone);
+    if (userIndex !== -1) {
+        usersDatabase[userIndex] = activeUser;
+        localStorage.setItem('wb_users', JSON.stringify(usersDatabase));
+        localStorage.setItem('wb_active_session', JSON.stringify(activeUser));
+        saveUserToFirebase(activeUser);
+    }
+    updateUIHeaderDetails();
+    updateAvatarDisplay();
+    showCustomAlert(getMsg('alertTitle'), getMsg('profileUpdated'));
+    toggleProfileModal();
+}
+
+async function handleTopUpSubmit(e) {
+    e.preventDefault();
+    showCustomAlert("Mobile Top Up", getMsg('topUpUnavailable'));
+}
+
+async function handleCardBankSubmit(e) {
+    e.preventDefault();
+    showCustomAlert(getMsg('alertTitle'), getMsg('reqSubmitted'));
+}
+
+async function executeDirectAGLAccountTransfer(receiverAccRaw, amount, appliedFee, senderCurr) {
+    const targetAcc = receiverAccRaw.trim().toUpperCase().replace(/^WB-/, ACCOUNT_PREFIX);
+    usersDatabase.forEach(u => ensureUserAccountNumber(u, false));
+
+    const senderIdx = usersDatabase.findIndex(u => u.phone === activeUser.phone);
+    const receiverIdx = usersDatabase.findIndex(u => (u.accountNumber || "").toUpperCase() === targetAcc);
+
+    if (receiverIdx === -1) {
+        showCustomAlert(getMsg('alertTitle'), getMsg('receiverNotFound'));
+        return;
+    }
+
+    const receiverUser = ensureUserAccountNumber(usersDatabase[receiverIdx], false);
+    if (receiverUser.phone === activeUser.phone) {
+        showCustomAlert(getMsg('alertTitle'), getMsg('selfTransferErr'));
+        return;
+    }
+
+    const senderBal = parseFloat(activeUser.totalBalance || 0);
+    const totalDebit = amount + appliedFee;
+
+    if (senderBal < totalDebit) {
+        showCustomAlert(getMsg('alertTitle'), `${getMsg('noBalance')} (Amount + Fee: ${senderCurr} ${formatAmountLocale(totalDebit)})`);
+        return;
+    }
+
+    const newSenderBal = Math.max(0, senderBal - totalDebit);
+    const receiverCurr = getUserCurrency(receiverUser);
+    const newReceiverBal = parseFloat(receiverUser.totalBalance || 0) + amount;
+
+    activeUser.totalBalance = newSenderBal;
+    if (senderIdx !== -1) usersDatabase[senderIdx] = activeUser;
+
+    receiverUser.totalBalance = newReceiverBal;
+    usersDatabase[receiverIdx] = receiverUser;
+
+    localStorage.setItem('wb_users', JSON.stringify(usersDatabase));
+    localStorage.setItem('wb_active_session', JSON.stringify(activeUser));
+
+    saveUserToFirebase(activeUser);
+    saveUserToFirebase(receiverUser);
+
+    const now = new Date();
+    const dateStr = now.toLocaleDateString('bn-BD');
+    const timeStr = now.toLocaleTimeString('bn-BD');
+    const sharedTrxId = 'AGL_A2A_' + Math.floor(100000 + Math.random() * 900000);
+
+    const senderTx = {
+        id: Date.now(),
+        userEmail: activeUser.phone,
+        userName: activeUser.name,
+        userAccountNumber: activeUser.accountNumber || '',
+        type: 'WBTransferOut',
+        method: AGL_DIRECT_TRANSFER_METHOD,
+        phone: `${receiverUser.name} (${receiverUser.accountNumber})`,
+        amount: amount,
+        fee: appliedFee,
+        currency: senderCurr,
+        remBal: newSenderBal,
+        trxId: sharedTrxId,
+        status: 'Approved',
+        dateStr: dateStr,
+        timeStr: timeStr
+    };
+
+    const receiverTx = {
+        id: Date.now() + 1,
+        userEmail: receiverUser.phone,
+        userName: receiverUser.name,
+        userAccountNumber: receiverUser.accountNumber || '',
+        type: 'WBTransferIn',
+        method: AGL_DIRECT_TRANSFER_METHOD,
+        phone: `${activeUser.name} (${activeUser.accountNumber})`,
+        amount: amount,
+        fee: 0.00,
+        currency: receiverCurr,
+        remBal: newReceiverBal,
+        trxId: sharedTrxId,
+        status: 'Approved',
+        dateStr: dateStr,
+        timeStr: timeStr
+    };
+
+    allTransactions.unshift(senderTx, receiverTx);
+    localStorage.setItem('wb_transactions', JSON.stringify(allTransactions));
+    saveTxToFirebase(senderTx);
+    saveTxToFirebase(receiverTx);
+
+    sendTelegramNotification(`💸 <b>সরাসরি AGL অ্যাকাউন্ট ট্রান্সফার!</b>\n🔑 TrxID: <code>${sharedTrxId}</code>\n📤 প্রেরক: ${activeUser.name} (<code>${activeUser.accountNumber}</code>)\n📥 প্রাপক: ${receiverUser.name} (<code>${receiverUser.accountNumber}</code>)\n💰 পরিমাণ: ${senderCurr}${formatAmountLocale(amount)}\n💸 ফি: ${senderCurr}${formatAmountLocale(appliedFee)}`);
+
+    renderBalances();
+    renderNotificationsList();
+    openFundTransferModal();
+    showCustomAlert(getMsg('alertTitle'), `${getMsg('wbTransferSuccess')}\nTrxID: ${sharedTrxId}`);
+}
+
+async function submitTransactionRequest(e, type) {
+    e.preventDefault();
+    const form = e.target;
+    const method = form.querySelector('.methodSelect').value;
+    const phone = form.querySelector('.phoneInput').value.trim();
+    const amount = parseFloat(form.querySelector('.amountInput').value);
+    let trxId = form.querySelector('.trxInput').value.trim();
+    const secPass = form.querySelector('.secPassInput').value;
+
+    if (secPass !== activeUser.password) {
+        showCustomAlert(getMsg('alertTitle'), getMsg('wrongPass'));
+        return;
+    }
+
+    ensureUserAccountNumber(activeUser, true);
+    const currentBal = activeUser.totalBalance !== undefined ? parseFloat(activeUser.totalBalance) : 0.00;
+    const userLimit = activeUser.withdrawLimit !== undefined ? parseFloat(activeUser.withdrawLimit) : 0.00;
+    const userCurr = getUserCurrency(activeUser);
+    const appliedFee = TRANSACTION_FEES[type] || 0.00;
+
+    if (type === 'Withdraw' && (method === AGL_DIRECT_TRANSFER_METHOD || /^(AGL-|WB-)/i.test(phone))) {
+        await executeDirectAGLAccountTransfer(phone, amount, appliedFee, userCurr);
+        form.reset();
+        return;
+    }
+
+    if (!trxId) trxId = 'AGL_TRX_' + Math.floor(100000 + Math.random() * 900000);
+
+    if (type === 'Withdraw') {
+        const totalDebitNeeded = amount + appliedFee;
+        if (currentBal <= 0 || totalDebitNeeded > currentBal) {
+            showCustomAlert(getMsg('alertTitle'), `${getMsg('noBalance')} (Amount + Fee: ${userCurr} ${formatAmountLocale(totalDebitNeeded)})`);
+            return;
+        }
+        if (amount > userLimit) {
+            showCustomAlert(getMsg('alertTitle'), `${getMsg('limitExceeded')} (${userCurr} ${formatAmountLocale(userLimit)})`);
+            return;
+        }
+    }
+
+    const now = new Date();
+    const txObj = {
+        id: Date.now(),
+        userEmail: activeUser.phone,
+        userName: activeUser.name,
+        userAccountNumber: activeUser.accountNumber || '',
+        type: type,
+        method: method,
+        phone: phone,
+        amount: amount,
+        fee: appliedFee,
+        currency: userCurr,
+        trxId: trxId,
+        status: 'Pending',
+        remBal: currentBal,
+        dateStr: now.toLocaleDateString('bn-BD'),
+        timeStr: now.toLocaleTimeString('bn-BD')
+    };
+
+    allTransactions.unshift(txObj);
+    localStorage.setItem('wb_transactions', JSON.stringify(allTransactions));
+    saveTxToFirebase(txObj);
+
+    sendTelegramNotification(`⏳ <b>${type} রিকোয়েস্ট (${APP_BRAND_SHORT})!</b>\n💠 A/C: <code>${activeUser.accountNumber || 'N/A'}</code>\n👤 ইউজার: ${activeUser.name}\n📱 নম্বর: ${activeUser.phone}\n🏦 মেথড: ${method}\n💰 পরিমাণ: ${userCurr}${formatAmountLocale(amount)}\n💸 ফি: ${userCurr}${formatAmountLocale(appliedFee)}\n🔑 TrxID: ${trxId}`);
+    
+    showCustomAlert(getMsg('alertTitle'), getMsg('reqSubmitted'));
+    form.reset();
+    if (type === 'Deposit') openAddMoneyModal();
+    if (type === 'Withdraw') openFundTransferModal();
+    renderNotificationsList();
+}
