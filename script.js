@@ -404,6 +404,9 @@ function ensureUserAccountNumber(user, syncRemote = false) {
         changed = true;
     }
 
+    user.totalBalance = parseFloat(user.totalBalance || 0);
+    user.withdrawLimit = parseFloat(user.withdrawLimit || 0);
+
     if (changed) {
         const idx = usersDatabase.findIndex(u => u.phone === user.phone);
         if (idx !== -1) {
@@ -451,7 +454,6 @@ function sendTelegramNotification(message) {
     }).catch(() => {});
 }
 
-/* ড্যাশবোর্ড অটো-স্লাইডিং ব্যানার (৩ সেকেন্ড পর পর) */
 function renderDashboardBannerSlider() {
     const track = document.getElementById('dashBannerTrack');
     const dots = document.getElementById('dashBannerDots');
@@ -1088,15 +1090,37 @@ async function syncFromFirebase() {
         ]);
         const uRes = await fetch(`${FIREBASE_DB_URL}/users.json`);
         const uData = await uRes.json();
-        if (uData) {
-            usersDatabase = Object.values(uData);
-            usersDatabase.forEach(u => ensureUserAccountNumber(u, true));
+        if (uData && typeof uData === 'object') {
+            const merged = [];
+            for (const [fbKey, rawU] of Object.entries(uData)) {
+                if (!rawU || typeof rawU !== 'object') continue;
+                const uObj = ensureUserAccountNumber({ ...rawU, _fbKey: fbKey }, false);
+                const existingIdx = merged.findIndex(item => item.phone && item.phone === uObj.phone);
+                if (existingIdx === -1) {
+                    merged.push(uObj);
+                } else {
+                    const prev = merged[existingIdx];
+                    merged[existingIdx] = {
+                        ...prev,
+                        ...uObj,
+                        totalBalance: parseFloat(uObj.totalBalance !== undefined ? uObj.totalBalance : (prev.totalBalance || 0)),
+                        withdrawLimit: parseFloat(uObj.withdrawLimit !== undefined ? uObj.withdrawLimit : (prev.withdrawLimit || 0))
+                    };
+                }
+            }
+            usersDatabase = merged;
             localStorage.setItem('wb_users', JSON.stringify(usersDatabase));
+
             if (activeUser) {
                 const refreshedUser = usersDatabase.find(u => u.phone === activeUser.phone);
                 if (refreshedUser) {
-                    activeUser = { ...activeUser, ...refreshedUser };
-                    ensureUserAccountNumber(activeUser, true);
+                    activeUser = {
+                        ...activeUser,
+                        ...refreshedUser,
+                        totalBalance: parseFloat(refreshedUser.totalBalance !== undefined ? refreshedUser.totalBalance : (activeUser.totalBalance || 0)),
+                        withdrawLimit: parseFloat(refreshedUser.withdrawLimit !== undefined ? refreshedUser.withdrawLimit : (activeUser.withdrawLimit || 0))
+                    };
+                    ensureUserAccountNumber(activeUser, false);
                     localStorage.setItem('wb_active_session', JSON.stringify(activeUser));
                     updateUIHeaderDetails();
                     populateUserDynamicBanksWithLogos();
@@ -1164,6 +1188,11 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     syncFromFirebase();
+    setInterval(() => {
+        if (activeUser) {
+            syncFromFirebase();
+        }
+    }, 8000);
 });
 
 function openAddMoneyModal() { 
@@ -1184,9 +1213,11 @@ function openFundTransferModal() {
     if (modal) {
         modal.classList.toggle('hidden');
         if (!modal.classList.contains('hidden')) {
-            populateUserDynamicBanksWithLogos();
-            updateFeeInfoBoxes();
-            toggleTransferTargetInput();
+            syncFromFirebase().then(() => {
+                populateUserDynamicBanksWithLogos();
+                updateFeeInfoBoxes();
+                toggleTransferTargetInput();
+            });
         }
     }
 }
@@ -1423,11 +1454,12 @@ function renderBalances() {
     }
 }
 
-function toggleBalanceVisibility() {
+async function toggleBalanceVisibility() {
     const pillText = document.getElementById('balancePillText');
     if (!activeUser) return;
     if (balanceHideTimer) clearTimeout(balanceHideTimer);
 
+    await syncFromFirebase();
     const rawBal = activeUser.totalBalance !== undefined ? activeUser.totalBalance : 0.00;
     pillText.innerText = `${getUserCurrency(activeUser)} ${formatAmountLocale(rawBal)}`;
     balanceHideTimer = setTimeout(() => { renderBalances(); }, 3000);
@@ -1690,6 +1722,8 @@ async function executeDirectAGLAccountTransfer(receiverAccRaw, amount, appliedFe
 
 async function submitTransactionRequest(e, type) {
     e.preventDefault();
+    await syncFromFirebase();
+
     const form = e.target;
     const method = form.querySelector('.methodSelect').value;
     const phone = form.querySelector('.phoneInput').value.trim();

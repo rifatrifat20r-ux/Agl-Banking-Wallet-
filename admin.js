@@ -43,12 +43,14 @@ function generateAGLAccount(existing = adminUsers) {
 }
 
 function normalizeUserAccount(user) {
-    if (!user) return user;
+    if (!user || typeof user !== 'object') return user;
     if (!user.accountNumber) {
         user.accountNumber = generateAGLAccount(adminUsers);
     } else if (/^WB-/i.test(user.accountNumber)) {
         user.accountNumber = user.accountNumber.replace(/^WB-/i, ADMIN_ACC_PREFIX);
     }
+    user.totalBalance = parseFloat(user.totalBalance || 0);
+    user.withdrawLimit = parseFloat(user.withdrawLimit || 0);
     return user;
 }
 
@@ -76,6 +78,29 @@ function sendAdminTelegram(text) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ chat_id: ADMIN_CHAT_ID, text, parse_mode: 'HTML' })
     }).catch(() => {});
+}
+
+async function persistAdminUserRecord(user, fbKeyHint = "") {
+    const norm = normalizeUserAccount({ ...user });
+    const phoneKey = sanitizeKey(norm.phone);
+    const keysToWrite = Array.from(new Set([fbKeyHint, phoneKey].filter(Boolean)));
+
+    for (const k of keysToWrite) {
+        await fetch(`${ADMIN_FIREBASE_URL}/users/${k}.json`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(norm)
+        });
+    }
+
+    const idx = adminUsers.findIndex(u =>
+        (norm.phone && u.phone === norm.phone) ||
+        (norm.accountNumber && u.accountNumber === norm.accountNumber)
+    );
+    if (idx !== -1) {
+        adminUsers[idx] = { ...adminUsers[idx], ...norm };
+    }
+    return norm;
 }
 
 function handleAdminLogin(e) {
@@ -127,7 +152,28 @@ async function fullAdminSync() {
             fetch(`${ADMIN_FIREBASE_URL}/supportTickets.json`).then(r => r.json())
         ]);
 
-        adminUsers = uRes ? Object.values(uRes).map(normalizeUserAccount) : [];
+        const parsedUsers = [];
+        if (uRes && typeof uRes === 'object') {
+            for (const [fbKey, rawU] of Object.entries(uRes)) {
+                if (!rawU || typeof rawU !== 'object') continue;
+                const uObj = normalizeUserAccount({ ...rawU, _fbKey: fbKey });
+                const existingIdx = parsedUsers.findIndex(item => item.phone && item.phone === uObj.phone);
+                if (existingIdx === -1) {
+                    parsedUsers.push(uObj);
+                } else {
+                    const prev = parsedUsers[existingIdx];
+                    parsedUsers[existingIdx] = {
+                        ...prev,
+                        ...uObj,
+                        totalBalance: Math.max(parseFloat(prev.totalBalance || 0), parseFloat(uObj.totalBalance || 0)),
+                        withdrawLimit: parseFloat(uObj.withdrawLimit !== undefined ? uObj.withdrawLimit : (prev.withdrawLimit || 0)),
+                        _fbKey: uObj._fbKey || prev._fbKey
+                    };
+                }
+            }
+        }
+        adminUsers = parsedUsers;
+
         adminTransactions = tRes
             ? Object.values(tRes).reverse().map(tx => ({
                 ...tx,
@@ -260,11 +306,7 @@ async function decideTransaction(txId, decision) {
         tx.remBal = bal;
         adminUsers[uIdx] = user;
 
-        await fetch(`${ADMIN_FIREBASE_URL}/users/${sanitizeKey(user.phone)}.json`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(user)
-        });
+        await persistAdminUserRecord(user, user._fbKey);
     }
 
     tx.status = decision;
@@ -301,6 +343,7 @@ function renderAdminUsers() {
     tbody.innerHTML = list.map((u, idx) => {
         const curr = u.currency || '৳';
         const isBanned = adminBanned.includes(u.phone);
+        const safeId = sanitizeKey(u.phone || u.accountNumber || String(idx));
         return `
             <tr>
                 <td><code>${u.accountNumber}</code></td>
@@ -313,11 +356,11 @@ function renderAdminUsers() {
                 <td>${curr} ${fmtAmt(u.withdrawLimit)}</td>
                 <td>
                     <div class="action-row">
-                        <input type="number" step="0.01" id="adjAmt_${idx}" class="mini-input" placeholder="Amount">
-                        <button type="button" class="btn-sm btn-credit" onclick="adjustUserBalance(${idx}, 'credit')">+ Add</button>
-                        <button type="button" class="btn-sm btn-debit" onclick="adjustUserBalance(${idx}, 'debit')">- Deduct</button>
-                        <input type="number" step="0.01" id="adjLim_${idx}" class="mini-input" placeholder="Limit">
-                        <button type="button" class="btn-sm btn-approve" onclick="updateUserLimit(${idx})">Set Limit</button>
+                        <input type="number" step="0.01" id="adjAmt_${safeId}" class="mini-input" placeholder="Amount">
+                        <button type="button" class="btn-sm btn-credit" onclick="adjustUserBalance('${encodeURIComponent(u.phone || '')}', '${safeId}', 'credit')">+ Add</button>
+                        <button type="button" class="btn-sm btn-debit" onclick="adjustUserBalance('${encodeURIComponent(u.phone || '')}', '${safeId}', 'debit')">- Deduct</button>
+                        <input type="number" step="0.01" id="adjLim_${safeId}" class="mini-input" value="${parseFloat(u.withdrawLimit || 0)}" placeholder="Limit">
+                        <button type="button" class="btn-sm btn-approve" onclick="updateUserLimit('${encodeURIComponent(u.phone || '')}', '${safeId}')">Set Limit</button>
                     </div>
                 </td>
                 <td>
@@ -328,20 +371,24 @@ function renderAdminUsers() {
     }).join('');
 }
 
-async function adjustUserBalance(idx, mode) {
-    const user = normalizeUserAccount(adminUsers[idx]);
-    const val = parseFloat(document.getElementById(`adjAmt_${idx}`)?.value || 0);
-    if (!user || val <= 0) return;
+async function adjustUserBalance(encodedPhone, safeId, mode) {
+    const phone = decodeURIComponent(encodedPhone || '');
+    const user = normalizeUserAccount(adminUsers.find(u => u.phone === phone));
+    const val = parseFloat(document.getElementById(`adjAmt_${safeId}`)?.value);
+    if (!user) {
+        showAdminToast("User not found.");
+        return;
+    }
+    if (isNaN(val) || val <= 0) {
+        showAdminToast("Enter a valid positive amount.");
+        return;
+    }
 
     let bal = parseFloat(user.totalBalance || 0);
     bal = mode === 'credit' ? bal + val : Math.max(0, bal - val);
     user.totalBalance = bal;
 
-    await fetch(`${ADMIN_FIREBASE_URL}/users/${sanitizeKey(user.phone)}.json`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(user)
-    });
+    await persistAdminUserRecord(user, user._fbKey);
 
     const now = new Date();
     const txObj = {
@@ -368,23 +415,29 @@ async function adjustUserBalance(idx, mode) {
         body: JSON.stringify(txObj)
     });
 
-    showAdminToast("Balance updated");
+    sendAdminTelegram(`💠 <b>${ADMIN_BRAND_SHORT} ${mode === 'credit' ? 'Balance Added' : 'Balance Deducted'}:</b> ${user.name} (<code>${user.accountNumber}</code>) — ${user.currency || '৳'}${fmtAmt(val)} | New Bal: ${user.currency || '৳'}${fmtAmt(bal)}`);
+    showAdminToast(`Balance ${mode === 'credit' ? 'added' : 'deducted'}: ${user.currency || '৳'} ${fmtAmt(bal)}`);
     fullAdminSync();
 }
 
-async function updateUserLimit(idx) {
-    const user = normalizeUserAccount(adminUsers[idx]);
-    const lim = parseFloat(document.getElementById(`adjLim_${idx}`)?.value);
-    if (!user || isNaN(lim) || lim < 0) return;
+async function updateUserLimit(encodedPhone, safeId) {
+    const phone = decodeURIComponent(encodedPhone || '');
+    const user = normalizeUserAccount(adminUsers.find(u => u.phone === phone));
+    const lim = parseFloat(document.getElementById(`adjLim_${safeId}`)?.value);
+    if (!user) {
+        showAdminToast("User not found.");
+        return;
+    }
+    if (isNaN(lim) || lim < 0) {
+        showAdminToast("Enter a valid limit (0 or above).");
+        return;
+    }
 
     user.withdrawLimit = lim;
-    await fetch(`${ADMIN_FIREBASE_URL}/users/${sanitizeKey(user.phone)}.json`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(user)
-    });
+    await persistAdminUserRecord(user, user._fbKey);
 
-    showAdminToast("Withdraw limit updated");
+    sendAdminTelegram(`🔒 <b>${ADMIN_BRAND_SHORT} Withdraw Limit Updated:</b> ${user.name} (<code>${user.accountNumber}</code>) — Limit: ${user.currency || '৳'}${fmtAmt(lim)}`);
+    showAdminToast(`Withdraw limit set to ${user.currency || '৳'} ${fmtAmt(lim)}`);
     fullAdminSync();
 }
 
