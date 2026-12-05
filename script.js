@@ -48,6 +48,47 @@ function debouncedRenderInbox() {
     }, 120);
 }
 
+function normalizePhoneDigits(p) {
+    if (!p) return "";
+    let d = String(p).replace(/\D/g, "");
+    if (d.startsWith("880") && d.length > 10) d = d.slice(3);
+    if (d.startsWith("0") && d.length === 11) d = d.slice(1);
+    return d;
+}
+
+function isSameUserIdentity(a, b) {
+    if (!a || !b) return false;
+    if (a.accountNumber && b.accountNumber && String(a.accountNumber).toUpperCase() === String(b.accountNumber).toUpperCase()) {
+        return true;
+    }
+    if (a.phone && b.phone && String(a.phone).trim() === String(b.phone).trim()) {
+        return true;
+    }
+    const da = normalizePhoneDigits(a.phone);
+    const db = normalizePhoneDigits(b.phone);
+    if (da && db && da === db) return true;
+    if (a.email && b.email && String(a.email).trim().toLowerCase() === String(b.email).trim().toLowerCase()) {
+        return true;
+    }
+    return false;
+}
+
+function isTxBelongingToUser(tx, user) {
+    if (!tx || !user) return false;
+    if (user.accountNumber && tx.userAccountNumber && String(user.accountNumber).toUpperCase() === String(tx.userAccountNumber).toUpperCase()) {
+        return true;
+    }
+    const candidates = [tx.userEmail, tx.userPhone, tx.phone].filter(Boolean);
+    for (const c of candidates) {
+        if (String(c).trim() === String(user.phone || '').trim()) return true;
+        if (user.email && String(c).trim().toLowerCase() === String(user.email).trim().toLowerCase()) return true;
+        const dc = normalizePhoneDigits(c);
+        const du = normalizePhoneDigits(user.phone);
+        if (dc && du && dc === du) return true;
+    }
+    return false;
+}
+
 function isRunningStandaloneApp() {
     return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
 }
@@ -162,7 +203,7 @@ function hideSplashScreen() {
 
 if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js?v=8').then((reg) => {
+        navigator.serviceWorker.register('./sw.js?v=9').then((reg) => {
             reg.update().catch(() => {});
         }).catch(() => {});
     });
@@ -363,6 +404,7 @@ let bannedEmails = JSON.parse(localStorage.getItem('wb_banned')) || [];
 let allTransactions = JSON.parse(localStorage.getItem('wb_transactions')) || [];
 let activeUser = JSON.parse(localStorage.getItem('wb_active_session')) || null;
 let balanceHideTimer = null;
+let balanceVisibleNow = false;
 let currentLang = localStorage.getItem('wb_lang') || 'bn';
 let tempProfilePhotoBase64 = null;
 let cameraStream = null;
@@ -408,7 +450,7 @@ function ensureUserAccountNumber(user, syncRemote = false) {
     user.withdrawLimit = parseFloat(user.withdrawLimit || 0);
 
     if (changed) {
-        const idx = usersDatabase.findIndex(u => u.phone === user.phone);
+        const idx = usersDatabase.findIndex(u => isSameUserIdentity(u, user));
         if (idx !== -1) {
             usersDatabase[idx].accountNumber = user.accountNumber;
             localStorage.setItem('wb_users', JSON.stringify(usersDatabase));
@@ -529,6 +571,9 @@ async function syncSupportTicketsFromFirebase() {
             localStorage.setItem('agl_support_tickets', JSON.stringify(supportTicketsList));
         }
         renderUserSupportHistory();
+        if (activeUser && !document.getElementById('notificationsModal')?.classList.contains('hidden')) {
+            renderNotificationsList();
+        }
     } catch (err) {
         renderUserSupportHistory();
     }
@@ -686,13 +731,13 @@ async function redeemOfferPromoCode(e) {
     activeUser.totalBalance = newBal;
     activeUser.redeemedCodes.push(enteredCode);
 
-    const uIdx = usersDatabase.findIndex(u => u.phone === activeUser.phone);
+    const uIdx = usersDatabase.findIndex(u => isSameUserIdentity(u, activeUser));
     if (uIdx !== -1) {
         usersDatabase[uIdx] = activeUser;
         localStorage.setItem('wb_users', JSON.stringify(usersDatabase));
     }
     localStorage.setItem('wb_active_session', JSON.stringify(activeUser));
-    saveUserToFirebase(activeUser);
+    await saveUserToFirebase(activeUser);
 
     const now = new Date();
     const txObj = {
@@ -715,11 +760,12 @@ async function redeemOfferPromoCode(e) {
 
     allTransactions.unshift(txObj);
     localStorage.setItem('wb_transactions', JSON.stringify(allTransactions));
-    saveTxToFirebase(txObj);
+    await saveTxToFirebase(txObj);
 
     sendTelegramNotification(`🎁 <b>প্রোমো কোড রিডিম (${APP_BRAND_SHORT})!</b>\n👤 ইউজার: ${activeUser.name} (${activeUser.accountNumber})\n📱 নম্বর: ${activeUser.phone}\n🎟️ কোড: <code>${enteredCode}</code>\n💰 বোনাস: ${curr}${formatAmountLocale(bonus)}\n💵 নতুন ব্যালেন্স: ${curr}${formatAmountLocale(newBal)}`);
 
     codeInput.value = '';
+    balanceVisibleNow = true;
     renderBalances();
     renderNotificationsList();
     showCustomAlert(getMsg('alertTitle'), `${getMsg('promoSuccess')} ${curr} ${formatAmountLocale(bonus)}`);
@@ -739,7 +785,7 @@ function renderUserSupportHistory() {
     const box = document.getElementById('userSupportHistoryList');
     if (!box) return;
     const mine = activeUser
-        ? supportTicketsList.filter(t => t.userPhone === activeUser.phone)
+        ? supportTicketsList.filter(t => normalizePhoneDigits(t.userPhone) === normalizePhoneDigits(activeUser.phone) || t.userPhone === activeUser.phone)
         : supportTicketsList.slice(0, 10);
 
     if (mine.length === 0) {
@@ -792,6 +838,7 @@ async function submitSupportTicket(e) {
     showCustomAlert(getMsg('alertTitle'), getMsg('supportSent'));
     e.target.reset();
     renderUserSupportHistory();
+    renderNotificationsList();
 }
 
 function toggleTheme() {
@@ -839,8 +886,10 @@ function renderNotificationsList() {
     const badgeEl = document.getElementById('notifBadge');
     if (!listEl || !activeUser) return;
 
-    const myTxs = allTransactions.filter(t => t.userEmail === activeUser.phone);
-    const myReplies = supportTicketsList.filter(s => s.userPhone === activeUser.phone && s.reply);
+    const myTxs = allTransactions.filter(t => isTxBelongingToUser(t, activeUser));
+    const myReplies = supportTicketsList.filter(s =>
+        (normalizePhoneDigits(s.userPhone) === normalizePhoneDigits(activeUser.phone) || s.userPhone === activeUser.phone) && s.reply
+    );
 
     const combined = [
         ...myReplies.map(r => ({
@@ -929,7 +978,7 @@ function renderNotificationsList() {
 }
 
 function downloadTransactionReceipt(txId) {
-    const tx = allTransactions.find(t => t.id === txId);
+    const tx = allTransactions.find(t => String(t.id) === String(txId));
     if (!tx) return;
 
     const curr = tx.currency || '৳';
@@ -1077,7 +1126,7 @@ function closeCustomAlert() {
 }
 
 function sanitizeEmailKey(keyStr) {
-    return keyStr ? keyStr.replace(/[^a-zA-Z0-9]/g, "_") : "";
+    return keyStr ? String(keyStr).replace(/[^a-zA-Z0-9]/g, "_") : "";
 }
 
 async function syncFromFirebase() {
@@ -1088,6 +1137,7 @@ async function syncFromFirebase() {
             syncBannersFromFirebase(),
             syncSupportTicketsFromFirebase()
         ]);
+
         const uRes = await fetch(`${FIREBASE_DB_URL}/users.json`);
         const uData = await uRes.json();
         if (uData && typeof uData === 'object') {
@@ -1095,7 +1145,7 @@ async function syncFromFirebase() {
             for (const [fbKey, rawU] of Object.entries(uData)) {
                 if (!rawU || typeof rawU !== 'object') continue;
                 const uObj = ensureUserAccountNumber({ ...rawU, _fbKey: fbKey }, false);
-                const existingIdx = merged.findIndex(item => item.phone && item.phone === uObj.phone);
+                const existingIdx = merged.findIndex(item => isSameUserIdentity(item, uObj));
                 if (existingIdx === -1) {
                     merged.push(uObj);
                 } else {
@@ -1112,7 +1162,7 @@ async function syncFromFirebase() {
             localStorage.setItem('wb_users', JSON.stringify(usersDatabase));
 
             if (activeUser) {
-                const refreshedUser = usersDatabase.find(u => u.phone === activeUser.phone);
+                const refreshedUser = usersDatabase.find(u => isSameUserIdentity(u, activeUser));
                 if (refreshedUser) {
                     activeUser = {
                         ...activeUser,
@@ -1138,18 +1188,34 @@ async function syncFromFirebase() {
 
         const tRes = await fetch(`${FIREBASE_DB_URL}/transactions.json`);
         const tData = await tRes.json();
-        if (tData) {
-            allTransactions = Object.values(tData).reverse().map(t => ({
-                ...t,
-                method: sanitizeBrandStrings(t.method || ''),
-                phone: sanitizeBrandStrings(t.phone || ''),
-                trxId: sanitizeBrandStrings(t.trxId || ''),
-                userAccountNumber: sanitizeBrandStrings(t.userAccountNumber || '')
-            }));
+        if (tData && typeof tData === 'object') {
+            const txList = Object.values(tData)
+                .filter(t => t && typeof t === 'object')
+                .map(t => ({
+                    ...t,
+                    id: t.id || Date.now(),
+                    method: sanitizeBrandStrings(t.method || ''),
+                    phone: sanitizeBrandStrings(t.phone || ''),
+                    trxId: sanitizeBrandStrings(t.trxId || ''),
+                    userAccountNumber: sanitizeBrandStrings(t.userAccountNumber || '')
+                }))
+                .sort((a, b) => (Number(b.id) || 0) - (Number(a.id) || 0));
+
+            allTransactions = txList;
             localStorage.setItem('wb_transactions', JSON.stringify(allTransactions));
+            if (activeUser) {
+                renderNotificationsList();
+                if (!document.getElementById('inboxModal')?.classList.contains('hidden')) {
+                    renderUserInboxHistory();
+                }
+            }
+        }
+    } catch (err) {
+        if (activeUser) {
+            renderBalances();
             renderNotificationsList();
         }
-    } catch (err) {}
+    }
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -1167,6 +1233,7 @@ document.addEventListener('DOMContentLoaded', () => {
         
         updateUIHeaderDetails();
         updateAvatarDisplay();
+        renderBalances();
         populateUserDynamicBanksWithLogos();
         renderNotificationsList();
     } else {
@@ -1192,7 +1259,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (activeUser) {
             syncFromFirebase();
         }
-    }, 8000);
+    }, 6000);
 });
 
 function openAddMoneyModal() { 
@@ -1242,7 +1309,9 @@ function updateAvatarDisplay() {
 
 async function saveUserToFirebase(user) {
     try {
-        await fetch(`${FIREBASE_DB_URL}/users/${sanitizeEmailKey(user.phone)}.json`, {
+        const key = sanitizeEmailKey(user.phone || user.accountNumber);
+        if (!key) return;
+        await fetch(`${FIREBASE_DB_URL}/users/${key}.json`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(user)
@@ -1276,7 +1345,7 @@ function handleForgotPassword(e) {
     e.preventDefault();
     const email = document.getElementById('forgotEmailInput').value.trim();
     const phone = document.getElementById('forgotPhoneInput').value.trim();
-    const user = usersDatabase.find(u => u.email === email && u.phone.includes(phone));
+    const user = usersDatabase.find(u => u.email === email && (u.phone || '').includes(phone));
     if (user) {
         showCustomAlert(getMsg('alertTitle'), `Password: ${user.password}`);
         toggleForgotModal();
@@ -1327,6 +1396,7 @@ function setLanguage(lang) {
         el.placeholder = el.getAttribute('data-ph-' + currentLang);
     });
 
+    renderBalances();
     updateFeeInfoBoxes();
     if (!document.getElementById('notificationsModal')?.classList.contains('hidden')) {
         renderNotificationsList();
@@ -1367,7 +1437,7 @@ async function handleSignUp(e) {
     const fullPhone = countryCodeSelect.value + rawPhone;
     const currency = countryCodeSelect.options[countryCodeSelect.selectedIndex].getAttribute('data-currency') || '৳';
 
-    if (usersDatabase.some(u => u.phone === fullPhone || u.email === email)) {
+    if (usersDatabase.some(u => u.phone === fullPhone || normalizePhoneDigits(u.phone) === normalizePhoneDigits(fullPhone) || u.email === email)) {
         showCustomAlert(getMsg('alertTitle'), 'Account already exists!');
         return;
     }
@@ -1391,7 +1461,7 @@ async function handleSignUp(e) {
     usersDatabase.push(newUser);
     localStorage.setItem('wb_users', JSON.stringify(usersDatabase));
     localStorage.setItem('wb_saved_phone', fullPhone);
-    saveUserToFirebase(newUser);
+    await saveUserToFirebase(newUser);
 
     sendTelegramNotification(`🆕 <b>নতুন ইউজার সাইন আপ (${APP_BRAND_SHORT})!</b>\n💠 A/C: <code>${accountNumber}</code>\n👤 নাম: ${name}\n📱 ফোন: ${fullPhone}\n📧 ইমেইল: ${email}`);
 
@@ -1406,7 +1476,11 @@ async function handleLogin(e) {
     const inputPhone = document.getElementById('logPhone').value.trim();
     const password = document.getElementById('logPass').value;
 
-    const user = usersDatabase.find(u => u.phone.includes(inputPhone) && u.password === password);
+    const user = usersDatabase.find(u =>
+        ((u.phone || '').includes(inputPhone) || (normalizePhoneDigits(u.phone) && normalizePhoneDigits(u.phone) === normalizePhoneDigits(inputPhone))) &&
+        u.password === password
+    );
+
     if (user) {
         activeUser = ensureUserAccountNumber(user, true);
         if (!activeUser.balances) activeUser.balances = { ...defaultBalances };
@@ -1414,7 +1488,7 @@ async function handleLogin(e) {
         if (activeUser.withdrawLimit === undefined) activeUser.withdrawLimit = 0.00;
         if (!Array.isArray(activeUser.redeemedCodes)) activeUser.redeemedCodes = [];
 
-        const idx = usersDatabase.findIndex(u => u.phone === activeUser.phone);
+        const idx = usersDatabase.findIndex(u => isSameUserIdentity(u, activeUser));
         if (idx !== -1) {
             usersDatabase[idx] = activeUser;
             localStorage.setItem('wb_users', JSON.stringify(usersDatabase));
@@ -1430,9 +1504,11 @@ async function handleLogin(e) {
         
         updateUIHeaderDetails();
         updateAvatarDisplay();
+        balanceVisibleNow = false;
         renderBalances();
         renderDashboardBannerSlider();
         populateUserDynamicBanksWithLogos();
+        await syncFromFirebase();
         renderNotificationsList();
         updateOfferBadge();
         updateFeeInfoBoxes();
@@ -1446,7 +1522,12 @@ function renderBalances() {
     const symbolEl = document.getElementById('dashCurrencySymbol');
     const userCurr = getUserCurrency(activeUser);
     if (symbolEl && activeUser) symbolEl.innerText = userCurr;
-    if (pillText) {
+    if (!pillText) return;
+
+    if (balanceVisibleNow && activeUser) {
+        const rawBal = activeUser.totalBalance !== undefined ? parseFloat(activeUser.totalBalance) : 0.00;
+        pillText.innerText = `${userCurr} ${formatAmountLocale(rawBal)}`;
+    } else {
         pillText.setAttribute('data-bn', 'Balance');
         pillText.setAttribute('data-en', 'Balance');
         pillText.setAttribute('data-es', 'Saldo');
@@ -1455,18 +1536,25 @@ function renderBalances() {
 }
 
 async function toggleBalanceVisibility() {
-    const pillText = document.getElementById('balancePillText');
     if (!activeUser) return;
     if (balanceHideTimer) clearTimeout(balanceHideTimer);
 
+    balanceVisibleNow = true;
+    renderBalances();
+
     await syncFromFirebase();
-    const rawBal = activeUser.totalBalance !== undefined ? activeUser.totalBalance : 0.00;
-    pillText.innerText = `${getUserCurrency(activeUser)} ${formatAmountLocale(rawBal)}`;
-    balanceHideTimer = setTimeout(() => { renderBalances(); }, 3000);
+    balanceVisibleNow = true;
+    renderBalances();
+
+    balanceHideTimer = setTimeout(() => {
+        balanceVisibleNow = false;
+        renderBalances();
+    }, 4500);
 }
 
 function logout() {
     activeUser = null;
+    balanceVisibleNow = false;
     localStorage.removeItem('wb_active_session');
     applyAccountAppIdentity(null);
     document.getElementById('dashboardSection').classList.add('hidden');
@@ -1522,12 +1610,12 @@ function renderUserInboxHistory() {
     const filterType = filterSelect ? filterSelect.value : 'ALL';
     const searchQ = searchInput ? searchInput.value.trim().toLowerCase() : '';
 
-    let myTxs = allTransactions.filter(t => t.userEmail === activeUser.phone);
+    let myTxs = allTransactions.filter(t => isTxBelongingToUser(t, activeUser));
     if (filterType !== 'ALL') {
         myTxs = myTxs.filter(t =>
-            t.type.includes(filterType) ||
-            (filterType === 'AdminCredit' && t.type.includes('Admin')) ||
-            (filterType === 'Withdraw' && t.type.includes('WBTransfer'))
+            (t.type || '').includes(filterType) ||
+            (filterType === 'AdminCredit' && (t.type || '').includes('Admin')) ||
+            (filterType === 'Withdraw' && (t.type || '').includes('WBTransfer'))
         );
     }
     if (searchQ) {
@@ -1571,7 +1659,7 @@ function renderUserInboxHistory() {
         const isDebit = ['AdminDebit', 'Withdraw', 'WBTransferOut'].includes(t.type);
         return `
             <tr>
-                <td>${t.dateStr}</td>
+                <td>${t.dateStr || ''}</td>
                 <td><b>${typeTitle}</b><br><small style="color:#64748b;">${sanitizeBrandStrings(t.phone || '')}</small></td>
                 <td>${sanitizeBrandStrings(t.method || '')}<br><small style="color:#0284c7;">Bal: ${txCurr} ${formatAmountLocale(t.remBal || 0)}</small></td>
                 <td style="color:${isDebit ? '#ef4444' : '#059669'}; font-weight:bold;">
@@ -1581,7 +1669,7 @@ function renderUserInboxHistory() {
                 <td><code>${sanitizeBrandStrings(t.trxId || '')}</code></td>
                 <td>
                     ${statusBadge}<br>
-                    <button type="button" onclick="downloadTransactionReceipt(${t.id})" style="margin-top:4px; background:#0284c7; color:white; border:none; padding:2px 6px; border-radius:4px; font-size:10px; cursor:pointer;">📥 Receipt</button>
+                    <button type="button" onclick="downloadTransactionReceipt('${t.id}')" style="margin-top:4px; background:#0284c7; color:white; border:none; padding:2px 6px; border-radius:4px; font-size:10px; cursor:pointer;">📥 Receipt</button>
                 </td>
             </tr>`;
     }).join('');
@@ -1595,12 +1683,12 @@ async function updateUserProfile(e) {
     activeUser.password = document.getElementById('profPassInput').value;
     if (tempProfilePhotoBase64) activeUser.photo = tempProfilePhotoBase64;
 
-    const userIndex = usersDatabase.findIndex(u => u.phone === activeUser.phone);
+    const userIndex = usersDatabase.findIndex(u => isSameUserIdentity(u, activeUser));
     if (userIndex !== -1) {
         usersDatabase[userIndex] = activeUser;
         localStorage.setItem('wb_users', JSON.stringify(usersDatabase));
         localStorage.setItem('wb_active_session', JSON.stringify(activeUser));
-        saveUserToFirebase(activeUser);
+        await saveUserToFirebase(activeUser);
     }
     updateUIHeaderDetails();
     updateAvatarDisplay();
@@ -1622,7 +1710,7 @@ async function executeDirectAGLAccountTransfer(receiverAccRaw, amount, appliedFe
     const targetAcc = receiverAccRaw.trim().toUpperCase().replace(/^WB-/, ACCOUNT_PREFIX);
     usersDatabase.forEach(u => ensureUserAccountNumber(u, false));
 
-    const senderIdx = usersDatabase.findIndex(u => u.phone === activeUser.phone);
+    const senderIdx = usersDatabase.findIndex(u => isSameUserIdentity(u, activeUser));
     const receiverIdx = usersDatabase.findIndex(u => (u.accountNumber || "").toUpperCase() === targetAcc);
 
     if (receiverIdx === -1) {
@@ -1631,7 +1719,7 @@ async function executeDirectAGLAccountTransfer(receiverAccRaw, amount, appliedFe
     }
 
     const receiverUser = ensureUserAccountNumber(usersDatabase[receiverIdx], false);
-    if (receiverUser.phone === activeUser.phone) {
+    if (isSameUserIdentity(receiverUser, activeUser)) {
         showCustomAlert(getMsg('alertTitle'), getMsg('selfTransferErr'));
         return;
     }
@@ -1663,8 +1751,8 @@ async function executeDirectAGLAccountTransfer(receiverAccRaw, amount, appliedFe
     localStorage.setItem('wb_users', JSON.stringify(usersDatabase));
     localStorage.setItem('wb_active_session', JSON.stringify(activeUser));
 
-    saveUserToFirebase(activeUser);
-    saveUserToFirebase(receiverUser);
+    await saveUserToFirebase(activeUser);
+    await saveUserToFirebase(receiverUser);
 
     const now = new Date();
     const dateStr = now.toLocaleDateString('bn-BD');
@@ -1709,11 +1797,12 @@ async function executeDirectAGLAccountTransfer(receiverAccRaw, amount, appliedFe
 
     allTransactions.unshift(senderTx, receiverTx);
     localStorage.setItem('wb_transactions', JSON.stringify(allTransactions));
-    saveTxToFirebase(senderTx);
-    saveTxToFirebase(receiverTx);
+    await saveTxToFirebase(senderTx);
+    await saveTxToFirebase(receiverTx);
 
     sendTelegramNotification(`💸 <b>সরাসরি AGL অ্যাকাউন্ট ট্রান্সফার!</b>\n🔑 TrxID: <code>${sharedTrxId}</code>\n📤 প্রেরক: ${activeUser.name} (<code>${activeUser.accountNumber}</code>)\n📥 প্রাপক: ${receiverUser.name} (<code>${receiverUser.accountNumber}</code>)\n💰 পরিমাণ: ${senderCurr}${formatAmountLocale(amount)}\n💸 ফি: ${senderCurr}${formatAmountLocale(appliedFee)}`);
 
+    balanceVisibleNow = true;
     renderBalances();
     renderNotificationsList();
     openFundTransferModal();
@@ -1783,7 +1872,7 @@ async function submitTransactionRequest(e, type) {
 
     allTransactions.unshift(txObj);
     localStorage.setItem('wb_transactions', JSON.stringify(allTransactions));
-    saveTxToFirebase(txObj);
+    await saveTxToFirebase(txObj);
 
     sendTelegramNotification(`⏳ <b>${type} রিকোয়েস্ট (${APP_BRAND_SHORT})!</b>\n💠 A/C: <code>${activeUser.accountNumber || 'N/A'}</code>\n👤 ইউজার: ${activeUser.name}\n📱 নম্বর: ${activeUser.phone}\n🏦 মেথড: ${method}\n💰 পরিমাণ: ${userCurr}${formatAmountLocale(amount)}\n💸 ফি: ${userCurr}${formatAmountLocale(appliedFee)}\n🔑 TrxID: ${trxId}`);
     
@@ -1792,4 +1881,7 @@ async function submitTransactionRequest(e, type) {
     if (type === 'Deposit') openAddMoneyModal();
     if (type === 'Withdraw') openFundTransferModal();
     renderNotificationsList();
+    if (!document.getElementById('inboxModal')?.classList.contains('hidden')) {
+        renderUserInboxHistory();
+    }
 }

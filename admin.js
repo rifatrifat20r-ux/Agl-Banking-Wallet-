@@ -31,6 +31,24 @@ function cleanBrandText(str) {
         .replace(/\bWB_TRX_/g, 'AGL_TRX_');
 }
 
+function normDigits(p) {
+    if (!p) return "";
+    let d = String(p).replace(/\D/g, "");
+    if (d.startsWith("880") && d.length > 10) d = d.slice(3);
+    if (d.startsWith("0") && d.length === 11) d = d.slice(1);
+    return d;
+}
+
+function sameAdminUser(a, b) {
+    if (!a || !b) return false;
+    if (a.accountNumber && b.accountNumber && String(a.accountNumber).toUpperCase() === String(b.accountNumber).toUpperCase()) return true;
+    if (a.phone && b.phone && String(a.phone).trim() === String(b.phone).trim()) return true;
+    const da = normDigits(a.phone);
+    const db = normDigits(b.phone);
+    if (da && db && da === db) return true;
+    return false;
+}
+
 function generateAGLAccount(existing = adminUsers) {
     const used = new Set(existing.map(u => u.accountNumber).filter(Boolean));
     let code = "";
@@ -93,10 +111,7 @@ async function persistAdminUserRecord(user, fbKeyHint = "") {
         });
     }
 
-    const idx = adminUsers.findIndex(u =>
-        (norm.phone && u.phone === norm.phone) ||
-        (norm.accountNumber && u.accountNumber === norm.accountNumber)
-    );
+    const idx = adminUsers.findIndex(u => sameAdminUser(u, norm));
     if (idx !== -1) {
         adminUsers[idx] = { ...adminUsers[idx], ...norm };
     }
@@ -157,7 +172,7 @@ async function fullAdminSync() {
             for (const [fbKey, rawU] of Object.entries(uRes)) {
                 if (!rawU || typeof rawU !== 'object') continue;
                 const uObj = normalizeUserAccount({ ...rawU, _fbKey: fbKey });
-                const existingIdx = parsedUsers.findIndex(item => item.phone && item.phone === uObj.phone);
+                const existingIdx = parsedUsers.findIndex(item => sameAdminUser(item, uObj));
                 if (existingIdx === -1) {
                     parsedUsers.push(uObj);
                 } else {
@@ -165,7 +180,7 @@ async function fullAdminSync() {
                     parsedUsers[existingIdx] = {
                         ...prev,
                         ...uObj,
-                        totalBalance: Math.max(parseFloat(prev.totalBalance || 0), parseFloat(uObj.totalBalance || 0)),
+                        totalBalance: parseFloat(uObj.totalBalance !== undefined ? uObj.totalBalance : (prev.totalBalance || 0)),
                         withdrawLimit: parseFloat(uObj.withdrawLimit !== undefined ? uObj.withdrawLimit : (prev.withdrawLimit || 0)),
                         _fbKey: uObj._fbKey || prev._fbKey
                     };
@@ -175,13 +190,16 @@ async function fullAdminSync() {
         adminUsers = parsedUsers;
 
         adminTransactions = tRes
-            ? Object.values(tRes).reverse().map(tx => ({
-                ...tx,
-                method: cleanBrandText(tx.method || ''),
-                phone: cleanBrandText(tx.phone || ''),
-                trxId: cleanBrandText(tx.trxId || ''),
-                userAccountNumber: cleanBrandText(tx.userAccountNumber || '')
-            }))
+            ? Object.values(tRes)
+                .filter(tx => tx && typeof tx === 'object')
+                .sort((a, b) => (Number(b.id) || 0) - (Number(a.id) || 0))
+                .map(tx => ({
+                    ...tx,
+                    method: cleanBrandText(tx.method || ''),
+                    phone: cleanBrandText(tx.phone || ''),
+                    trxId: cleanBrandText(tx.trxId || ''),
+                    userAccountNumber: cleanBrandText(tx.userAccountNumber || '')
+                }))
             : [];
         adminBanned = bRes ? Object.values(bRes) : [];
 
@@ -282,10 +300,10 @@ function renderAdminTransactions() {
 }
 
 async function decideTransaction(txId, decision) {
-    const tx = adminTransactions.find(t => t.id === txId);
+    const tx = adminTransactions.find(t => String(t.id) === String(txId));
     if (!tx || tx.status !== 'Pending') return;
 
-    const uIdx = adminUsers.findIndex(u => u.phone === tx.userEmail);
+    const uIdx = adminUsers.findIndex(u => sameAdminUser(u, { phone: tx.userEmail, accountNumber: tx.userAccountNumber }));
     const user = uIdx !== -1 ? normalizeUserAccount(adminUsers[uIdx]) : null;
     const amt = parseFloat(tx.amount || 0);
     const fee = parseFloat(tx.fee || 0);
@@ -304,6 +322,8 @@ async function decideTransaction(txId, decision) {
         }
         user.totalBalance = bal;
         tx.remBal = bal;
+        tx.userEmail = user.phone;
+        tx.userAccountNumber = user.accountNumber;
         adminUsers[uIdx] = user;
 
         await persistAdminUserRecord(user, user._fbKey);
@@ -373,7 +393,7 @@ function renderAdminUsers() {
 
 async function adjustUserBalance(encodedPhone, safeId, mode) {
     const phone = decodeURIComponent(encodedPhone || '');
-    const user = normalizeUserAccount(adminUsers.find(u => u.phone === phone));
+    const user = normalizeUserAccount(adminUsers.find(u => u.phone === phone || normDigits(u.phone) === normDigits(phone)));
     const val = parseFloat(document.getElementById(`adjAmt_${safeId}`)?.value);
     if (!user) {
         showAdminToast("User not found.");
@@ -422,7 +442,7 @@ async function adjustUserBalance(encodedPhone, safeId, mode) {
 
 async function updateUserLimit(encodedPhone, safeId) {
     const phone = decodeURIComponent(encodedPhone || '');
-    const user = normalizeUserAccount(adminUsers.find(u => u.phone === phone));
+    const user = normalizeUserAccount(adminUsers.find(u => u.phone === phone || normDigits(u.phone) === normDigits(phone)));
     const lim = parseFloat(document.getElementById(`adjLim_${safeId}`)?.value);
     if (!user) {
         showAdminToast("User not found.");
@@ -456,7 +476,6 @@ async function toggleBanUser(phone) {
     fullAdminSync();
 }
 
-/* ড্যাশবোর্ড স্লাইডিং ব্যানার (সর্বোচ্চ ৫টি) */
 function previewBannerUrlInput(urlVal) {
     const box = document.getElementById('adminBannerPreviewBox');
     const img = document.getElementById('adminBannerPreviewImg');
@@ -542,7 +561,6 @@ async function deleteAdminBanner(id) {
     fullAdminSync();
 }
 
-/* ডিপোজিট নম্বর এডিট ও নতুন সংযোজন */
 function fillDepositEditForm(encodedName) {
     const name = decodeURIComponent(encodedName);
     document.getElementById('depMethodNameInput').value = name;
@@ -605,7 +623,6 @@ async function deleteDepositMethod(encodedName) {
     renderDepositMethods();
 }
 
-/* অফার, প্রোমো কোড, অ্যালার্ট ও সতর্কবার্তা */
 function renderAdminOffers() {
     const box = document.getElementById('adminOffersList');
     if (!box) return;
@@ -665,7 +682,6 @@ async function deleteAdminOffer(id) {
     fullAdminSync();
 }
 
-/* কাস্টমার সাপোর্ট ও রিপ্লাই */
 function renderAdminSupport() {
     const box = document.getElementById('adminSupportList');
     if (!box) return;
