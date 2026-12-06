@@ -58,17 +58,36 @@ function normalizePhoneDigits(p) {
     return d;
 }
 
+function normalizeFullInternationalPhone(code, rawPhone) {
+    const cleanCode = String(code || "").trim();
+    const codeDigits = cleanCode.replace(/\D/g, "");
+    let localDigits = String(rawPhone || "").replace(/\D/g, "");
+    if (codeDigits === "880" && localDigits.startsWith("0") && localDigits.length === 11) {
+        localDigits = localDigits.slice(1);
+    } else if (codeDigits && localDigits.startsWith(codeDigits) && localDigits.length > codeDigits.length + 6) {
+        localDigits = localDigits.slice(codeDigits.length);
+    }
+    return (cleanCode.startsWith("+") ? cleanCode : `+${codeDigits}`) + localDigits;
+}
+
 function isSameUserIdentity(a, b) {
     if (!a || !b) return false;
     if (a.accountNumber && b.accountNumber && String(a.accountNumber).toUpperCase() === String(b.accountNumber).toUpperCase()) {
         return true;
     }
-    if (a.phone && b.phone && String(a.phone).trim() === String(b.phone).trim()) {
+    const pa = String(a.phone || "").replace(/\s+/g, "");
+    const pb = String(b.phone || "").replace(/\s+/g, "");
+    if (pa && pb && pa === pb) {
         return true;
     }
-    const da = normalizePhoneDigits(a.phone);
-    const db = normalizePhoneDigits(b.phone);
+    const da = String(a.phone || "").replace(/\D/g, "");
+    const db = String(b.phone || "").replace(/\D/g, "");
     if (da && db && da === db) return true;
+
+    const nDa = normalizePhoneDigits(a.phone);
+    const nDb = normalizePhoneDigits(b.phone);
+    if (nDa && nDb && nDa === nDb && (!da.startsWith("880") && !db.startsWith("880"))) return true;
+
     if (a.email && b.email && String(a.email).trim().toLowerCase() === String(b.email).trim().toLowerCase()) {
         return true;
     }
@@ -82,10 +101,10 @@ function isTxBelongingToUser(tx, user) {
     }
     const candidates = [tx.userEmail, tx.userPhone, tx.phone].filter(Boolean);
     for (const c of candidates) {
-        if (String(c).trim() === String(user.phone || '').trim()) return true;
+        if (String(c).replace(/\s+/g, "") === String(user.phone || "").replace(/\s+/g, "")) return true;
         if (user.email && String(c).trim().toLowerCase() === String(user.email).trim().toLowerCase()) return true;
-        const dc = normalizePhoneDigits(c);
-        const du = normalizePhoneDigits(user.phone);
+        const dc = String(c).replace(/\D/g, "");
+        const du = String(user.phone || "").replace(/\D/g, "");
         if (dc && du && dc === du) return true;
     }
     return false;
@@ -132,9 +151,6 @@ function connectInstantRealtimeListener() {
 
         realtimeStreamSource.addEventListener("put", triggerImmediateSync);
         realtimeStreamSource.addEventListener("patch", triggerImmediateSync);
-        realtimeStreamSource.onerror = () => {
-            // EventSource automatically reconnects; keep background poll active too
-        };
     } catch (e) {}
 }
 
@@ -252,7 +268,10 @@ function hideSplashScreen() {
 
 if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js?v=10').then((reg) => {
+        navigator.serviceWorker.getRegistrations().then((regs) => {
+            regs.forEach(r => r.update().catch(() => {}));
+        }).catch(() => {});
+        navigator.serviceWorker.register('./sw.js?v=11', { updateViaCache: 'none' }).then((reg) => {
             reg.update().catch(() => {});
         }).catch(() => {});
     });
@@ -1431,11 +1450,15 @@ function togglePasswordVisibility(inputId, btn) {
     }
 }
 
-function handleForgotPassword(e) {
+async function handleForgotPassword(e) {
     e.preventDefault();
-    const email = document.getElementById('forgotEmailInput').value.trim();
-    const phone = document.getElementById('forgotPhoneInput').value.trim();
-    const user = usersDatabase.find(u => u.email === email && (u.phone || '').includes(phone));
+    await syncFromFirebase();
+    const email = document.getElementById('forgotEmailInput').value.trim().toLowerCase();
+    const phoneDigits = document.getElementById('forgotPhoneInput').value.replace(/\D/g, "");
+    const user = usersDatabase.find(u =>
+        String(u.email || '').trim().toLowerCase() === email &&
+        (phoneDigits ? String(u.phone || '').replace(/\D/g, "").includes(phoneDigits) : true)
+    );
     if (user) {
         showCustomAlert(getMsg('alertTitle'), `Password: ${user.password}`);
         toggleForgotModal();
@@ -1519,16 +1542,29 @@ function switchTab(type) {
 
 async function handleSignUp(e) {
     e.preventDefault();
+    await syncFromFirebase();
+
     const name = document.getElementById('regName').value.trim();
     const email = document.getElementById('regEmail').value.trim();
     const countryCodeSelect = document.getElementById('regCountryCode');
     const rawPhone = document.getElementById('regPhone').value.trim();
     const password = document.getElementById('regPass').value;
-    const fullPhone = countryCodeSelect.value + rawPhone;
+
+    const fullPhone = normalizeFullInternationalPhone(countryCodeSelect.value, rawPhone);
     const currency = countryCodeSelect.options[countryCodeSelect.selectedIndex].getAttribute('data-currency') || '৳';
 
-    if (usersDatabase.some(u => u.phone === fullPhone || normalizePhoneDigits(u.phone) === normalizePhoneDigits(fullPhone) || u.email === email)) {
-        showCustomAlert(getMsg('alertTitle'), 'Account already exists!');
+    if (!name || !rawPhone || !password) {
+        showCustomAlert(getMsg('alertTitle'), 'Please fill in all required fields!');
+        return;
+    }
+
+    const exists = usersDatabase.some(u =>
+        isSameUserIdentity(u, { phone: fullPhone, email: email }) ||
+        (fullPhone.replace(/\D/g, "") && String(u.phone || "").replace(/\D/g, "") === fullPhone.replace(/\D/g, ""))
+    );
+
+    if (exists) {
+        showCustomAlert(getMsg('alertTitle'), 'Account already exists with this phone or email!');
         return;
     }
 
@@ -1553,6 +1589,7 @@ async function handleSignUp(e) {
     localStorage.setItem('wb_users', JSON.stringify(usersDatabase));
     localStorage.setItem('wb_saved_phone', fullPhone);
     await saveUserToFirebase(newUser);
+    await syncFromFirebase();
 
     sendTelegramNotification(`🆕 <b>নতুন ইউজার সাইন আপ (${APP_BRAND_SHORT})!</b>\n💠 A/C: <code>${accountNumber}</code>\n👤 নাম: ${name}\n📱 ফোন: ${fullPhone}\n📧 ইমেইল: ${email}`);
 
@@ -1564,16 +1601,43 @@ async function handleSignUp(e) {
 
 async function handleLogin(e) {
     e.preventDefault();
-    const inputPhone = document.getElementById('logPhone').value.trim();
-    const password = document.getElementById('logPass').value;
+    await syncFromFirebase();
 
-    const user = usersDatabase.find(u =>
-        ((u.phone || '').includes(inputPhone) || (normalizePhoneDigits(u.phone) && normalizePhoneDigits(u.phone) === normalizePhoneDigits(inputPhone))) &&
-        u.password === password
-    );
+    const inputRaw = document.getElementById('logPhone').value.trim();
+    const password = document.getElementById('logPass').value;
+    const inputDigits = inputRaw.replace(/\D/g, "");
+    const inputLower = inputRaw.toLowerCase();
+
+    const user = usersDatabase.find(u => {
+        if (!u || u.password !== password) return false;
+        const uDigits = String(u.phone || "").replace(/\D/g, "");
+        const uEmail = String(u.email || "").trim().toLowerCase();
+        const uAcc = String(u.accountNumber || "").trim().toLowerCase();
+
+        const phoneMatch = inputDigits && (
+            uDigits === inputDigits ||
+            uDigits.endsWith(inputDigits) ||
+            inputDigits.endsWith(uDigits)
+        );
+        const emailOrAccMatch = inputLower && (
+            (uEmail && uEmail === inputLower) ||
+            (uAcc && uAcc === inputLower)
+        );
+
+        return phoneMatch || emailOrAccMatch;
+    });
 
     if (user) {
-        activeUser = ensureUserAccountNumber(user, true);
+        if (bannedEmails.some(bp => {
+            const bDigits = String(bp || "").replace(/\D/g, "");
+            const uDigits = String(user.phone || "").replace(/\D/g, "");
+            return (bDigits && uDigits && bDigits === uDigits) || bp === user.phone;
+        })) {
+            showCustomAlert(getMsg('alertTitle'), 'This account is suspended.');
+            return;
+        }
+
+        activeUser = ensureUserAccountNumber({ ...user }, false);
         if (!activeUser.balances) activeUser.balances = { ...defaultBalances };
         if (activeUser.totalBalance === undefined) activeUser.totalBalance = 0.00;
         if (activeUser.withdrawLimit === undefined) activeUser.withdrawLimit = 0.00;
@@ -1587,7 +1651,6 @@ async function handleLogin(e) {
 
         localStorage.setItem('wb_active_session', JSON.stringify(activeUser));
         localStorage.setItem('wb_saved_phone', activeUser.phone);
-        saveUserToFirebase(activeUser);
         applyAccountAppIdentity(activeUser);
 
         document.getElementById('authSection').classList.add('hidden');

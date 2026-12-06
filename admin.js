@@ -42,9 +42,11 @@ function normDigits(p) {
 function sameAdminUser(a, b) {
     if (!a || !b) return false;
     if (a.accountNumber && b.accountNumber && String(a.accountNumber).toUpperCase() === String(b.accountNumber).toUpperCase()) return true;
-    if (a.phone && b.phone && String(a.phone).trim() === String(b.phone).trim()) return true;
-    const da = normDigits(a.phone);
-    const db = normDigits(b.phone);
+    const pa = String(a.phone || "").replace(/\s+/g, "");
+    const pb = String(b.phone || "").replace(/\s+/g, "");
+    if (pa && pb && pa === pb) return true;
+    const da = String(a.phone || "").replace(/\D/g, "");
+    const db = String(b.phone || "").replace(/\D/g, "");
     if (da && db && da === db) return true;
     return false;
 }
