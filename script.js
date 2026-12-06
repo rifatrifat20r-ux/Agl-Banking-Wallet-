@@ -54,43 +54,73 @@ function normalizePhoneDigits(p) {
     if (!p) return "";
     let d = String(p).replace(/\D/g, "");
     if (d.startsWith("880") && d.length > 10) d = d.slice(3);
-    if (d.startsWith("0") && d.length === 11) d = d.slice(1);
+    if (d.startsWith("0") && d.length >= 10) d = d.slice(1);
     return d;
 }
 
 function normalizeFullInternationalPhone(code, rawPhone) {
-    const cleanCode = String(code || "").trim();
+    const cleanCode = String(code || "+880").trim();
     const codeDigits = cleanCode.replace(/\D/g, "");
     let localDigits = String(rawPhone || "").replace(/\D/g, "");
-    if (codeDigits === "880" && localDigits.startsWith("0") && localDigits.length === 11) {
-        localDigits = localDigits.slice(1);
-    } else if (codeDigits && localDigits.startsWith(codeDigits) && localDigits.length > codeDigits.length + 6) {
+
+    if (localDigits.startsWith("00") && localDigits.length > 8) {
+        localDigits = localDigits.slice(2);
+    }
+    if (codeDigits && localDigits.startsWith(codeDigits) && localDigits.length > codeDigits.length + 5) {
         localDigits = localDigits.slice(codeDigits.length);
     }
-    return (cleanCode.startsWith("+") ? cleanCode : `+${codeDigits}`) + localDigits;
+    if (localDigits.startsWith("0") && localDigits.length >= 10) {
+        localDigits = localDigits.slice(1);
+    }
+
+    const prefix = cleanCode.startsWith("+") ? cleanCode : `+${codeDigits}`;
+    return `${prefix}${localDigits}`;
 }
 
 function isSameUserIdentity(a, b) {
     if (!a || !b) return false;
-    if (a.accountNumber && b.accountNumber && String(a.accountNumber).toUpperCase() === String(b.accountNumber).toUpperCase()) {
+    if (a.accountNumber && b.accountNumber && String(a.accountNumber).trim().toUpperCase() === String(b.accountNumber).trim().toUpperCase()) {
         return true;
     }
     const pa = String(a.phone || "").replace(/\s+/g, "");
     const pb = String(b.phone || "").replace(/\s+/g, "");
-    if (pa && pb && pa === pb) {
-        return true;
-    }
+    if (pa && pb && pa === pb) return true;
+
     const da = String(a.phone || "").replace(/\D/g, "");
     const db = String(b.phone || "").replace(/\D/g, "");
     if (da && db && da === db) return true;
 
-    const nDa = normalizePhoneDigits(a.phone);
-    const nDb = normalizePhoneDigits(b.phone);
-    if (nDa && nDb && nDa === nDb && (!da.startsWith("880") && !db.startsWith("880"))) return true;
+    const ea = String(a.email || "").trim().toLowerCase();
+    const eb = String(b.email || "").trim().toLowerCase();
+    if (ea && eb && ea === eb) return true;
 
-    if (a.email && b.email && String(a.email).trim().toLowerCase() === String(b.email).trim().toLowerCase()) {
-        return true;
-    }
+    return false;
+}
+
+function doesLoginMatchUser(user, inputRaw) {
+    if (!user || !inputRaw) return false;
+    const rawTrim = String(inputRaw).trim();
+    const lowerRaw = rawTrim.toLowerCase();
+
+    const uEmail = String(user.email || "").trim().toLowerCase();
+    const uAcc = String(user.accountNumber || "").trim().toLowerCase();
+    if (uEmail && uEmail === lowerRaw) return true;
+    if (uAcc && uAcc === lowerRaw) return true;
+
+    const uPhoneClean = String(user.phone || "").replace(/\s+/g, "");
+    const inPhoneClean = rawTrim.replace(/\s+/g, "");
+    if (uPhoneClean && inPhoneClean && uPhoneClean === inPhoneClean) return true;
+
+    const uAllDigits = String(user.phone || "").replace(/\D/g, "");
+    const inAllDigits = rawTrim.replace(/\D/g, "");
+    if (!inAllDigits || inAllDigits.length < 6) return false;
+
+    if (uAllDigits === inAllDigits) return true;
+
+    const uNorm = normalizePhoneDigits(user.phone);
+    const inNorm = normalizePhoneDigits(rawTrim);
+    if (uNorm && inNorm && uNorm.length >= 6 && uNorm === inNorm) return true;
+
     return false;
 }
 
@@ -146,7 +176,7 @@ function connectInstantRealtimeListener() {
             if (realtimeDebounceTimer) clearTimeout(realtimeDebounceTimer);
             realtimeDebounceTimer = setTimeout(() => {
                 syncFromFirebase();
-            }, 120);
+            }, 100);
         };
 
         realtimeStreamSource.addEventListener("put", triggerImmediateSync);
@@ -271,7 +301,7 @@ if ('serviceWorker' in navigator) {
         navigator.serviceWorker.getRegistrations().then((regs) => {
             regs.forEach(r => r.update().catch(() => {}));
         }).catch(() => {});
-        navigator.serviceWorker.register('./sw.js?v=11', { updateViaCache: 'none' }).then((reg) => {
+        navigator.serviceWorker.register('./sw.js?v=12', { updateViaCache: 'none' }).then((reg) => {
             reg.update().catch(() => {});
         }).catch(() => {});
     });
@@ -1203,72 +1233,76 @@ function sanitizeEmailKey(keyStr) {
     return keyStr ? String(keyStr).replace(/[^a-zA-Z0-9]/g, "_") : "";
 }
 
+async function fetchUsersDirectFromFirebase() {
+    const ts = Date.now();
+    const uRes = await fetch(`${FIREBASE_DB_URL}/users.json?t=${ts}`, { cache: "no-store" });
+    const uData = await uRes.json();
+    if (!uData || typeof uData !== 'object') return usersDatabase;
+
+    const merged = [...usersDatabase];
+    for (const [fbKey, rawU] of Object.entries(uData)) {
+        if (!rawU || typeof rawU !== 'object') continue;
+        const uObj = ensureUserAccountNumber({ ...rawU, _fbKey: fbKey }, false);
+        const existingIdx = merged.findIndex(item => isSameUserIdentity(item, uObj));
+        if (existingIdx === -1) {
+            merged.push(uObj);
+        } else {
+            const prev = merged[existingIdx];
+            const newer = (Number(uObj.updatedAt) || 0) >= (Number(prev.updatedAt) || 0) ? uObj : prev;
+            const older = newer === uObj ? prev : uObj;
+            merged[existingIdx] = {
+                ...older,
+                ...newer,
+                totalBalance: parseFloat(newer.totalBalance !== undefined ? newer.totalBalance : (older.totalBalance || 0)),
+                withdrawLimit: parseFloat(newer.withdrawLimit !== undefined ? newer.withdrawLimit : (older.withdrawLimit || 0))
+            };
+        }
+    }
+
+    usersDatabase = merged;
+    localStorage.setItem('wb_users', JSON.stringify(usersDatabase));
+    return usersDatabase;
+}
+
 async function syncFromFirebase() {
     try {
-        await Promise.all([
-            syncDepositNumbersFromFirebase(),
-            syncOffersFromFirebase(),
-            syncBannersFromFirebase(),
-            syncSupportTicketsFromFirebase()
-        ]);
+        await fetchUsersDirectFromFirebase();
 
-        const ts = Date.now();
-        const uRes = await fetch(`${FIREBASE_DB_URL}/users.json?t=${ts}`, { cache: "no-store" });
-        const uData = await uRes.json();
-        if (uData && typeof uData === 'object') {
-            const merged = [];
-            for (const [fbKey, rawU] of Object.entries(uData)) {
-                if (!rawU || typeof rawU !== 'object') continue;
-                const uObj = ensureUserAccountNumber({ ...rawU, _fbKey: fbKey }, false);
-                const existingIdx = merged.findIndex(item => isSameUserIdentity(item, uObj));
-                if (existingIdx === -1) {
-                    merged.push(uObj);
-                } else {
-                    const prev = merged[existingIdx];
-                    const newer = (Number(uObj.updatedAt) || 0) >= (Number(prev.updatedAt) || 0) ? uObj : prev;
-                    const older = newer === uObj ? prev : uObj;
-                    merged[existingIdx] = {
-                        ...older,
-                        ...newer,
-                        totalBalance: parseFloat(newer.totalBalance !== undefined ? newer.totalBalance : (older.totalBalance || 0)),
-                        withdrawLimit: parseFloat(newer.withdrawLimit !== undefined ? newer.withdrawLimit : (older.withdrawLimit || 0))
-                    };
+        if (activeUser) {
+            const refreshedUser = usersDatabase.find(u => isSameUserIdentity(u, activeUser));
+            if (refreshedUser) {
+                const prevBal = parseFloat(activeUser.totalBalance || 0);
+                const nextBal = parseFloat(refreshedUser.totalBalance !== undefined ? refreshedUser.totalBalance : prevBal);
+                const balChanged = Math.abs(nextBal - prevBal) > 0.0001;
+
+                activeUser = {
+                    ...activeUser,
+                    ...refreshedUser,
+                    totalBalance: nextBal,
+                    withdrawLimit: parseFloat(refreshedUser.withdrawLimit !== undefined ? refreshedUser.withdrawLimit : (activeUser.withdrawLimit || 0))
+                };
+                ensureUserAccountNumber(activeUser, false);
+                localStorage.setItem('wb_active_session', JSON.stringify(activeUser));
+                updateUIHeaderDetails();
+                populateUserDynamicBanksWithLogos();
+                if (balChanged) {
+                    balanceVisibleNow = true;
+                    if (balanceHideTimer) clearTimeout(balanceHideTimer);
+                    balanceHideTimer = setTimeout(() => {
+                        balanceVisibleNow = false;
+                        renderBalances();
+                    }, 5000);
                 }
-            }
-            usersDatabase = merged;
-            localStorage.setItem('wb_users', JSON.stringify(usersDatabase));
-
-            if (activeUser) {
-                const refreshedUser = usersDatabase.find(u => isSameUserIdentity(u, activeUser));
-                if (refreshedUser) {
-                    const prevBal = parseFloat(activeUser.totalBalance || 0);
-                    const nextBal = parseFloat(refreshedUser.totalBalance !== undefined ? refreshedUser.totalBalance : prevBal);
-                    const balChanged = Math.abs(nextBal - prevBal) > 0.0001;
-
-                    activeUser = {
-                        ...activeUser,
-                        ...refreshedUser,
-                        totalBalance: nextBal,
-                        withdrawLimit: parseFloat(refreshedUser.withdrawLimit !== undefined ? refreshedUser.withdrawLimit : (activeUser.withdrawLimit || 0))
-                    };
-                    ensureUserAccountNumber(activeUser, false);
-                    localStorage.setItem('wb_active_session', JSON.stringify(activeUser));
-                    updateUIHeaderDetails();
-                    populateUserDynamicBanksWithLogos();
-                    if (balChanged) {
-                        balanceVisibleNow = true;
-                        if (balanceHideTimer) clearTimeout(balanceHideTimer);
-                        balanceHideTimer = setTimeout(() => {
-                            balanceVisibleNow = false;
-                            renderBalances();
-                        }, 5000);
-                    }
-                    renderBalances();
-                }
+                renderBalances();
             }
         }
 
-        const bRes = await fetch(`${FIREBASE_DB_URL}/bannedEmails.json?t=${ts}`, { cache: "no-store" });
+        const ts = Date.now();
+        const [bRes, tRes] = await Promise.all([
+            fetch(`${FIREBASE_DB_URL}/bannedEmails.json?t=${ts}`, { cache: "no-store" }),
+            fetch(`${FIREBASE_DB_URL}/transactions.json?t=${ts}`, { cache: "no-store" })
+        ]);
+
         const bData = await bRes.json();
         if (bData) {
             bannedEmails = Object.values(bData);
@@ -1279,7 +1313,6 @@ async function syncFromFirebase() {
             }
         }
 
-        const tRes = await fetch(`${FIREBASE_DB_URL}/transactions.json?t=${ts}`, { cache: "no-store" });
         const tData = await tRes.json();
         if (tData && typeof tData === 'object') {
             const txList = Object.values(tData)
@@ -1303,6 +1336,13 @@ async function syncFromFirebase() {
                 }
             }
         }
+
+        Promise.all([
+            syncDepositNumbersFromFirebase(),
+            syncOffersFromFirebase(),
+            syncBannersFromFirebase(),
+            syncSupportTicketsFromFirebase()
+        ]).catch(() => {});
     } catch (err) {
         if (activeUser) {
             renderBalances();
@@ -1345,7 +1385,7 @@ document.addEventListener('DOMContentLoaded', () => {
     requestAnimationFrame(() => {
         setTimeout(() => {
             hideSplashScreen();
-        }, 120);
+        }, 100);
     });
 
     syncFromFirebase();
@@ -1418,13 +1458,16 @@ function updateAvatarDisplay() {
 async function saveUserToFirebase(user) {
     try {
         const payload = { ...user, updatedAt: Date.now() };
-        const key = sanitizeEmailKey(payload.phone || payload.accountNumber);
-        if (!key) return;
-        await fetch(`${FIREBASE_DB_URL}/users/${key}.json`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-        });
+        const phoneKey = sanitizeEmailKey(payload.phone);
+        const accKey = sanitizeEmailKey(payload.accountNumber);
+        const keys = Array.from(new Set([phoneKey, accKey].filter(Boolean)));
+        await Promise.all(keys.map(k =>
+            fetch(`${FIREBASE_DB_URL}/users/${k}.json`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            })
+        ));
     } catch (err) {}
 }
 
@@ -1452,7 +1495,7 @@ function togglePasswordVisibility(inputId, btn) {
 
 async function handleForgotPassword(e) {
     e.preventDefault();
-    await syncFromFirebase();
+    try { await fetchUsersDirectFromFirebase(); } catch (err) {}
     const email = document.getElementById('forgotEmailInput').value.trim().toLowerCase();
     const phoneDigits = document.getElementById('forgotPhoneInput').value.replace(/\D/g, "");
     const user = usersDatabase.find(u =>
@@ -1525,7 +1568,8 @@ function setLanguage(lang) {
 function switchTab(type) {
     const loginForm = document.getElementById('loginForm');
     const signUpForm = document.getElementById('signUpForm');
-    document.getElementById('errorText').style.display = 'none';
+    const errEl = document.getElementById('errorText');
+    if (errEl) errEl.style.display = 'none';
 
     if (type === 'login') {
         loginForm?.classList.remove('hidden');
@@ -1542,25 +1586,28 @@ function switchTab(type) {
 
 async function handleSignUp(e) {
     e.preventDefault();
-    await syncFromFirebase();
 
-    const name = document.getElementById('regName').value.trim();
-    const email = document.getElementById('regEmail').value.trim();
+    const name = (document.getElementById('regName')?.value || '').trim();
+    const email = (document.getElementById('regEmail')?.value || '').trim();
     const countryCodeSelect = document.getElementById('regCountryCode');
-    const rawPhone = document.getElementById('regPhone').value.trim();
-    const password = document.getElementById('regPass').value;
-
-    const fullPhone = normalizeFullInternationalPhone(countryCodeSelect.value, rawPhone);
-    const currency = countryCodeSelect.options[countryCodeSelect.selectedIndex].getAttribute('data-currency') || '৳';
+    const rawPhone = (document.getElementById('regPhone')?.value || '').trim();
+    const password = (document.getElementById('regPass')?.value || '').trim();
 
     if (!name || !rawPhone || !password) {
         showCustomAlert(getMsg('alertTitle'), 'Please fill in all required fields!');
         return;
     }
 
+    const selectedOpt = countryCodeSelect.options[countryCodeSelect.selectedIndex];
+    const fullPhone = normalizeFullInternationalPhone(countryCodeSelect.value, rawPhone);
+    const currency = selectedOpt ? (selectedOpt.getAttribute('data-currency') || '৳') : '৳';
+
+    try {
+        await fetchUsersDirectFromFirebase();
+    } catch (err) {}
+
     const exists = usersDatabase.some(u =>
-        isSameUserIdentity(u, { phone: fullPhone, email: email }) ||
-        (fullPhone.replace(/\D/g, "") && String(u.phone || "").replace(/\D/g, "") === fullPhone.replace(/\D/g, ""))
+        isSameUserIdentity(u, { phone: fullPhone, email: email })
     );
 
     if (exists) {
@@ -1588,44 +1635,40 @@ async function handleSignUp(e) {
     usersDatabase.push(newUser);
     localStorage.setItem('wb_users', JSON.stringify(usersDatabase));
     localStorage.setItem('wb_saved_phone', fullPhone);
+
     await saveUserToFirebase(newUser);
-    await syncFromFirebase();
 
     sendTelegramNotification(`🆕 <b>নতুন ইউজার সাইন আপ (${APP_BRAND_SHORT})!</b>\n💠 A/C: <code>${accountNumber}</code>\n👤 নাম: ${name}\n📱 ফোন: ${fullPhone}\n📧 ইমেইল: ${email}`);
 
-    showCustomAlert(getMsg('alertTitle'), `Account created!\nA/C No: ${accountNumber}`);
+    document.getElementById('signUpForm')?.reset();
     switchTab('login');
-    document.getElementById('logPhone').value = fullPhone;
-    document.getElementById('signUpForm').reset();
+
+    const logPhoneEl = document.getElementById('logPhone');
+    const logPassEl = document.getElementById('logPass');
+    if (logPhoneEl) logPhoneEl.value = fullPhone;
+    if (logPassEl) logPassEl.value = password;
+
+    showCustomAlert(getMsg('alertTitle'), `Account created!\nA/C No: ${accountNumber}\nPhone: ${fullPhone}`);
 }
 
 async function handleLogin(e) {
     e.preventDefault();
-    await syncFromFirebase();
 
-    const inputRaw = document.getElementById('logPhone').value.trim();
-    const password = document.getElementById('logPass').value;
-    const inputDigits = inputRaw.replace(/\D/g, "");
-    const inputLower = inputRaw.toLowerCase();
+    const inputRaw = (document.getElementById('logPhone')?.value || '').trim();
+    const password = (document.getElementById('logPass')?.value || '').trim();
+    const errEl = document.getElementById('errorText');
+    if (errEl) errEl.style.display = 'none';
 
-    const user = usersDatabase.find(u => {
-        if (!u || u.password !== password) return false;
-        const uDigits = String(u.phone || "").replace(/\D/g, "");
-        const uEmail = String(u.email || "").trim().toLowerCase();
-        const uAcc = String(u.accountNumber || "").trim().toLowerCase();
+    let user = usersDatabase.find(u => u && String(u.password || '').trim() === password && doesLoginMatchUser(u, inputRaw));
 
-        const phoneMatch = inputDigits && (
-            uDigits === inputDigits ||
-            uDigits.endsWith(inputDigits) ||
-            inputDigits.endsWith(uDigits)
-        );
-        const emailOrAccMatch = inputLower && (
-            (uEmail && uEmail === inputLower) ||
-            (uAcc && uAcc === inputLower)
-        );
-
-        return phoneMatch || emailOrAccMatch;
-    });
+    if (!user) {
+        try {
+            await fetchUsersDirectFromFirebase();
+        } catch (err) {}
+        user = usersDatabase.find(u => u && String(u.password || '').trim() === password && doesLoginMatchUser(u, inputRaw));
+    } else {
+        fetchUsersDirectFromFirebase().catch(() => {});
+    }
 
     if (user) {
         if (bannedEmails.some(bp => {
@@ -1653,8 +1696,8 @@ async function handleLogin(e) {
         localStorage.setItem('wb_saved_phone', activeUser.phone);
         applyAccountAppIdentity(activeUser);
 
-        document.getElementById('authSection').classList.add('hidden');
-        document.getElementById('dashboardSection').classList.remove('hidden');
+        document.getElementById('authSection')?.classList.add('hidden');
+        document.getElementById('dashboardSection')?.classList.remove('hidden');
         
         updateUIHeaderDetails();
         updateAvatarDisplay();
@@ -1663,12 +1706,12 @@ async function handleLogin(e) {
         renderDashboardBannerSlider();
         populateUserDynamicBanksWithLogos();
         connectInstantRealtimeListener();
-        await syncFromFirebase();
         renderNotificationsList();
         updateOfferBadge();
         updateFeeInfoBoxes();
+        syncFromFirebase();
     } else {
-        document.getElementById('errorText').style.display = 'block';
+        if (errEl) errEl.style.display = 'block';
     }
 }
 
@@ -1712,8 +1755,8 @@ function logout() {
     balanceVisibleNow = false;
     localStorage.removeItem('wb_active_session');
     applyAccountAppIdentity(null);
-    document.getElementById('dashboardSection').classList.add('hidden');
-    document.getElementById('authSection').classList.remove('hidden');
+    document.getElementById('dashboardSection')?.classList.add('hidden');
+    document.getElementById('authSection')?.classList.remove('hidden');
     document.getElementById('loginForm')?.reset();
 }
 

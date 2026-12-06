@@ -35,13 +35,13 @@ function normDigits(p) {
     if (!p) return "";
     let d = String(p).replace(/\D/g, "");
     if (d.startsWith("880") && d.length > 10) d = d.slice(3);
-    if (d.startsWith("0") && d.length === 11) d = d.slice(1);
+    if (d.startsWith("0") && d.length >= 10) d = d.slice(1);
     return d;
 }
 
 function sameAdminUser(a, b) {
     if (!a || !b) return false;
-    if (a.accountNumber && b.accountNumber && String(a.accountNumber).toUpperCase() === String(b.accountNumber).toUpperCase()) return true;
+    if (a.accountNumber && b.accountNumber && String(a.accountNumber).trim().toUpperCase() === String(b.accountNumber).trim().toUpperCase()) return true;
     const pa = String(a.phone || "").replace(/\s+/g, "");
     const pb = String(b.phone || "").replace(/\s+/g, "");
     if (pa && pb && pa === pb) return true;
@@ -107,13 +107,13 @@ async function persistAdminUserRecord(user, fbKeyHint = "") {
     const accKey = sanitizeKey(norm.accountNumber);
     const keysToWrite = Array.from(new Set([fbKeyHint, phoneKey, accKey].filter(Boolean)));
 
-    for (const k of keysToWrite) {
-        await fetch(`${ADMIN_FIREBASE_URL}/users/${k}.json`, {
+    await Promise.all(keysToWrite.map(k =>
+        fetch(`${ADMIN_FIREBASE_URL}/users/${k}.json`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(norm)
-        });
-    }
+        })
+    ));
 
     const idx = adminUsers.findIndex(u => sameAdminUser(u, norm));
     if (idx !== -1) {
